@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `estimate_quantile` and `quantiles` reconstruct how each centroid's samples are spread over its rank interval:
+  a monotone curve whose average is the centroid's mean, between boundary values from a monotone cubic through
+  the means. Interpolating linearly between means was biased where the quantile function is curved; on one sorted
+  batch of 1M lognormal values, p99.9 is now off by 0.77% instead of 5.4% (exponential: 0.18% instead of 1.9%).
+  Digests of single samples still interpolate linearly between them. With one value at a time (`push`) or after
+  merging, whose centroids overlap, the largest rank error in the body grows for some inputs (uniform stream:
+  1.0e-3 to 2.9e-3), and p99.95 is no more accurate than before. Single queries are slower: p99 14 ns instead of
+  4 ns, p50 25 ns instead of 21 ns (see `docs/benchmarks.md`).
+- `estimate_quantile` scans the centroids from the largest one down for every `q`; low quantiles visit nearly all
+  centroids.
+
+### Fixed
+
+- Quantile estimates are non-decreasing in `q` exactly, also in floating point: one formula per centroid, clamped
+  to its boundary values, and one scan direction for every `q`. Before, estimates could decrease by a few ulps at
+  centroid boundaries, and by the size of a `count`/weight mismatch (tolerated by deserialization) across `q = 0.5`.
+- `quantiles` returns exactly the bits `estimate_quantile` returns, also with fractional centroid weights.
+
 ### Added
 
 - A Lean 4 model of the algorithm in `lean/`, generic in its number type, with proofs — for arbitrary

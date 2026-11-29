@@ -254,8 +254,9 @@ tdigest = { version = "1.0", default-features = false }
 
 這些定理在精確算術下成立。Rust 程式碼則是在隨機操作序列上，逐位元對照同一份 Lean 定義以
 IEEE-754 算術執行的結果。[docs/verification.md](docs/verification.md) 寫明了精確的定理
-敘述、哪些沒有證明，以及證明過程揭露的浮點數行為：單調性在幾個 ulp 的誤差內成立，而且
-需要 `count` 等於 centroid 權重的總和。
+敘述、哪些沒有證明，以及這些結果在浮點數下成立到什麼程度：分位數估計在 `f64` 下也是單調
+不減的，這由計算方式本身保證，即使 `count` 與 centroid 權重的總和不一致也成立；回歸測試會在
+每個 centroid 的邊界上檢查這一點。
 
 ```bash
 ./scripts/verify.sh   # Lean 證明、公理稽核、lint、所有測試（含差分測試）
@@ -268,16 +269,18 @@ IEEE-754 算術執行的結果。[docs/verification.md](docs/verification.md) �
 
 | Sketch | 輸入速度 | 查詢 | 大小 | 最大排名誤差 | 對數常態 p99.9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tdigest 1.0.1**，逐一插入 | 82 M/s | 18 ns | 1.6 kB | 2.3e-3 | 9.6% |
-| **tdigest 1.0.1**，一次排序好的批次 | 615 M/s | 18 ns | 1.6 kB | 2.0e-4 | 5.4% |
-| tdigest 0.2.3，逐一插入 | 4.3 M/s | 12 ns | — | 1.8e-3 | 2.2% |
-| datasketches 0.7.0 t-digest | 41 M/s | 45 ns | 2.5 kB | 1.1e-3 | 0.13% |
-| pdatastructs 0.7.0 t-digest | 39 M/s | 28 ns | 1.2 kB | 6.9e-4 | 4.8% |
-| sketches-ddsketch 0.4.2 | 177 M/s | 169 ns | 13 kB | 4.0e-1 | 0.10% |
-| datasketches 0.7.0 KLL | 38 M/s | 2.8 µs | 4.9 kB | 7.5e-3 | 9.9% |
+| **tdigest**，逐一插入 | 79 M/s | 37 ns | 1.6 kB | 2.9e-3 | 4.9% |
+| **tdigest**，一次排序好的批次 | 562 M/s | 37 ns | 1.6 kB | 9.5e-5 | 0.77% |
+| tdigest 1.0.1，一次排序好的批次 | 543 M/s | 18 ns | 1.6 kB | 2.0e-4 | 5.4% |
+| tdigest 0.2.3，逐一插入 | 4.2 M/s | 14 ns | — | 1.8e-3 | 2.2% |
+| datasketches 0.7.0 t-digest | 39 M/s | 46 ns | 2.5 kB | 1.1e-3 | 0.13% |
+| pdatastructs 0.7.0 t-digest | 37 M/s | 30 ns | 1.2 kB | 6.9e-4 | 4.8% |
+| sketches-ddsketch 0.4.2 | 173 M/s | 169 ns | 13 kB | 4.0e-1 | 0.10% |
+| datasketches 0.7.0 KLL | 36 M/s | 2.8 µs | 4.9 kB | 1.1e-2 | 27% |
 
-批次輸入比逐一插入更快也更準確。在偏斜的資料上，1.0 的單調內插比 0.2.3 損失了尾端的
-準確度。DDSketch 保證的是值的相對誤差而非排名誤差，在 adversarial 輸入中重複值形成的高原
+**tdigest** 這兩列是本儲存庫目前的版本，其分位數內插會重現每個 centroid 的平均值（見
+[changelog](CHANGELOG.md)）：在偏斜的資料上，尾端估計比 1.0.1 準確好幾倍，代價是查詢變慢；
+逐一插入時，分佈中段的排名誤差可能變大。批次輸入比逐一插入更快也更準確。DDSketch 保證的是值的相對誤差而非排名誤差，在 adversarial 輸入中重複值形成的高原
 上會放錯位置。完整的表格、更多 crate 與這些觀察的根據，見
 [docs/benchmarks.md](docs/benchmarks.md)。
 

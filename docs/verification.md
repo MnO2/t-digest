@@ -55,8 +55,8 @@ purely functional transcription of [`src/lib.rs`](../src/lib.rs). Every
 definition names the Rust item it models and follows it statement by
 statement, including the branches that only matter for floating-point
 overflow and rounding: `Centroid::merge`'s fallback to `interpolate`, the
-sign test in `interpolate`, the halving in `fraction_between`, and the
-`is_finite` test in `mean`.
+sign test in `interpolate`, the halving in `fraction_between`, the
+`is_finite` test in `mean`, and the clamps of the quantile interpolation.
 
 ### One model, two number types
 
@@ -85,8 +85,9 @@ transcription.
 | `mergeSorted`, `mergeUnsorted`, `compressSorted` | `merge_sorted`, `merge_unsorted`, `compress_sorted` |
 | `record`, `push`, `flush`, `extendValues` | `push` (split in two), `flush`, `extend_values` |
 | `mergeStep`, `mergedMaxSize`, `mergeDigests` | the loop and the size rule of `merge_digests` |
-| `scanLeft`, `scanRight`, `neighbor`, `interpolateQuantile`, `estimateQuantile` | the two loops of `estimate_quantile`, `interpolate_quantile` |
-| `cumulativeWeights`, `partitionPoint`, `quantiles` | `quantiles` |
+| `clampTo`, `profile` | `clamp_to`, `profile` |
+| `scanRight`, `knot`, `secant`, `knotSlope`, `boundary`, `interpolateQuantile`, `estimateQuantile` | the loop of `estimate_quantile`, `knot`, `secant`, `slope_between`, `inner_boundary` and `boundaries_of`, `interpolate_quantile` |
+| `rightStarts`, `partitionPoint`, `quantiles` | `quantiles` |
 | `rankWalk`, `estimateRank` | `estimate_rank` and its loop over `windows(2)` |
 | `trimLoop`, `trimmedMean`, `mean` | `trimmed_mean`, `mean` |
 
@@ -101,8 +102,12 @@ Deliberate differences, none of which changes a result:
 * The bucket counter `k_limit` is a natural number instead of an `f64` that
   counts `1.0, 2.0, …`; both are exact below `2^53`.
 * `slice::partition_point` is a linear scan instead of a binary search. Both
-  return the same index on a partitioned slice, which the running totals of
-  non-negative weights always are.
+  return the same index on a partitioned slice, which the starts of the rank
+  intervals always are for non-negative weights.
+* `estimate_quantile` computes the slope at the centre of its centroid once for
+  both boundary values, and `quantiles` computes every secant, slope and
+  boundary value once; the model computes each boundary value with `boundary`.
+  The values are the same.
 * `BUFFER_FACTOR.saturating_mul(max_size)` does not saturate; it differs only
   for `max_size` above `usize::MAX / 5`.
 * Rust panics on states that violate the invariants (a zero `max_size`,
@@ -113,7 +118,7 @@ Deliberate differences, none of which changes a result:
 ## 3. What is proved
 
 All statements are excerpts; the exact forms are in the files named, and
-`lean/TDigest/Audit.lean` lists the 71 headline theorems (section 4).
+`lean/TDigest/Audit.lean` lists the 78 headline theorems (section 4).
 
 ### The invariant
 
@@ -188,18 +193,29 @@ For every digest with `Inv d xs` (in particular every flushed reachable one):
 
 | Theorem | Statement |
 | --- | --- |
-| `estimateQuantile_spec` | For `0 < q < 1`, `estimate_quantile(q)` is the piecewise-linear interpolation, at rank `q · count`, through the knots `(0, min)`, `(before i + weight i / 2, mean i)` for every centroid `i`, and `(count, max)`. The two inner `clamp`s of `interpolate_quantile` never change a value. |
+| `estimateQuantile_spec` | For `0 < q < 1`, `estimate_quantile(q)` is `interpolate_quantile` in the centroid `i` whose rank interval `[before i, before (i + 1))` contains the rank `q · count`, between the centroid's boundary values `boundary i` and `boundary (i + 1)`. |
+| `scan_spec` | The loop of `estimate_quantile`, which subtracts weights from `count` from the last centroid down, finds that centroid and the weight before it. |
+| `profile_mono` | Every profile is non-decreasing on `[0, 1]`, wherever the centroid's mean lies between its boundary values. |
+| `boundary_mem`, `boundary_mono`, `boundary_range` | The value at the boundary between two centroids lies between their means; so the boundary values run from `min` to `max` without ever decreasing. |
+| `interpolateQuantile_mono`, `interpolateQuantile_mem` | Within a centroid's rank interval, the estimate is non-decreasing in the rank and stays between the centroid's boundary values. |
 | `estimateQuantile_mono` | `q₁ ≤ q₂ → estimate_quantile(q₁) ≤ estimate_quantile(q₂)`. |
 | `estimateQuantile_mem` | Every estimate lies within the range of the samples. |
 | `estimateQuantile_of_nonpos`, `_of_one_le` | `q ≤ 0` gives `min`, `q ≥ 1` gives `max`. |
 | `estimateQuantile_eq_none_iff` | `None` exactly when no samples were ingested. |
 | `quantiles_eq_map` | `quantiles(qs)` returns `estimate_quantile(q)` for every `q`, in order. |
-| `scan_spec` | The left-to-right loop (`q <= 0.5`) and the right-to-left loop (`q > 0.5`) of `estimate_quantile` find the same centroid and the same weight before it. |
 | `estimateRank_mono` | `v₁ ≤ v₂ → estimate_rank(v₁) ≤ estimate_rank(v₂)`: the estimated CDF is monotone, equal centroid means included. |
 | `estimateRank_mem` | Every rank lies in `[0, 1]` (for every digest). |
 | `estimateRank_of_lt_min`, `_of_max_le` | Below the least sample the rank is `0`; from the greatest sample on it is `1`. |
 | `trimmedMean_mem` | Every trimmed mean lies within the range of the samples. |
 | `trimmedMean_full` | `trimmed_mean(0, 1)` is the exact mean of the samples, hence equal to `mean()`. |
+
+The interpolation itself is described in
+[architecture.md](architecture.md#estimate_quantile----querying): within its
+rank interval, each centroid is a monotone *profile* between two boundary
+values, and the profile's average is the centroid's mean. That the profiles
+reproduce the means, and that a digest of single samples interpolates linearly
+between them, are design properties checked by tests
+(`tests/quantile_regressions.rs`), not theorems.
 
 ### Ingestion, one operation at a time
 
@@ -255,7 +271,7 @@ needed.
 ## 4. Axioms
 
 [`lean/TDigest/Audit.lean`](../lean/TDigest/Audit.lean) runs as part of
-`lake build` and fails the build if any of the 71 headline theorems depends
+`lake build` and fails the build if any of the 78 headline theorems depends
 on anything other than Lean's three standard axioms, `propext`,
 `Classical.choice` and `Quot.sound` — in particular on `sorry` or on
 `native_decide`:
@@ -266,7 +282,7 @@ info: TDigest/Audit.lean: 8 theorems checked: standard axioms only     -- numeri
 info: TDigest/Audit.lean: 7 theorems checked: standard axioms only     -- scale function
 info: TDigest/Audit.lean: 5 theorems checked: standard axioms only     -- compression
 info: TDigest/Audit.lean: 8 theorems checked: standard axioms only     -- ingestion
-info: TDigest/Audit.lean: 15 theorems checked: standard axioms only    -- queries
+info: TDigest/Audit.lean: 22 theorems checked: standard axioms only    -- queries
 info: TDigest/Audit.lean: 17 theorems checked: standard axioms only    -- operation sequences
 ```
 
@@ -277,9 +293,11 @@ info: TDigest/Audit.lean: 17 theorems checked: standard axioms only    -- operat
   section 7: strong evidence, not proof.
 * **Floating-point properties beyond bounded memory.** Monotonicity, ranges
   and conservation are proved in exact arithmetic. Section 6 describes how
-  far they carry over to `f64`.
+  far they carry over to `f64`; for quantile estimates the argument there is
+  informal and backed by tests.
 * **Accuracy.** Nothing is proved about how close an estimate is to the true
-  quantile; the t-digest has no distribution-independent error bound. The
+  quantile; the t-digest has no distribution-independent error bound. That
+  the interpolation reproduces each centroid's mean is tested, not proved. The
   measured accuracy is in [benchmarks.md](benchmarks.md).
 * **Serialization.** The serde implementation and its validation are covered
   by Rust tests only (`tests/audit_regressions.rs`).
@@ -291,41 +309,68 @@ info: TDigest/Audit.lean: 17 theorems checked: standard axioms only    -- operat
 ## 6. Exact arithmetic and floating point
 
 The theorems hold in exact arithmetic. Proving them made two things about the
-floating-point implementation precise, and both were then measured.
+floating-point behaviour of the 1.0 interpolation precise. Both were
+measured, and the interpolation was then redesigned so that neither can
+happen.
 
-**The quantile theorems need `count` to equal the total centroid weight.**
-`Inv` requires it, and it holds exactly for every digest built by ingestion:
-integer weights are summed without rounding below `2^53`. `TDigest::new`
-does not check the relation, and deserialization accepts a relative mismatch
-of up to `1e-9` to allow for rounding in fractional weights. With such a
-mismatch the two loops of `estimate_quantile` — one counts weight up from
-zero, the other down from `count` — no longer agree, and the estimate can
-*decrease* across `q = 0.5`. In 200 000 random digests with 2–7 fractional
-centroids and a `count` off by at most `9e-10` relative, `estimate_quantile`
-decreased somewhere on a grid around `q = 0.5` for 97 478 of them, e.g.
-`estimate_quantile(0.5) = 59.99863145554587` but
-`estimate_quantile(0.500000000001) = 59.99863129130635`. The drop is of the
-size of the mismatch.
+**What the proofs revealed about 1.0.** The 1.0 interpolation searched for the
+centroid from the left for `q <= 0.5` and from the right above, and computed
+the two halves of each segment between neighbouring centroid centres with
+different formulas.
 
-**Monotonicity holds up to rounding.** In exact arithmetic the estimate at a
-boundary between two centroids is the same from both sides. In `f64` the two
-sides compute it with different formulas, and the results can differ in the
-last bits. Probing every centroid boundary and centre, and two ulps either
-side, of 3 000 digests built with `merge_sorted` (integer weights), 4 had a
-decrease, the largest `1.6e-16` relative (one ulp); of 3 000 digests built
-with `TDigest::new` from fractional weights, 174 had a decrease, the largest
-`6.5e-15` relative. The property tests and the fuzz target check monotonicity
-on fixed quantile grids, which do not hit these points.
+* The two searches agree only when `count` equals the total centroid weight,
+  which `Inv` requires. `TDigest::new` does not check the relation, and
+  deserialization accepts a relative mismatch of up to `1e-9`. With such a
+  mismatch the estimate could *decrease* across `q = 0.5`: in 200 000 random
+  digests with 2–7 fractional centroids and a `count` off by at most `9e-10`
+  relative, it did for 97 478 of them, by about the size of the mismatch.
+* At a boundary between two centroids the two formulas could differ in the
+  last bits. Probing every centroid boundary and centre, and two ulps either
+  side, 4 of 3 000 digests built with `merge_sorted` had a decrease (at most
+  `1.6e-16` relative, one ulp), and so had 174 of 3 000 digests built with
+  `TDigest::new` from fractional weights (at most `6.5e-15`).
+* For the same reason `quantiles`, which searched with running totals from the
+  left, could differ from `estimate_quantile` in the last bit above the median
+  when weights were fractional.
 
-For the same reason, `quantiles` and `estimate_quantile` agree bit for bit on
-digests with integer weights (the fuzz target checks this), but can differ in
-the last bit for `q > 0.5` when weights are fractional.
+**Monotone in floating point by construction.** The current interpolation is
+non-decreasing in `q` in IEEE-754 arithmetic too, for every digest whose
+centroids are sorted by mean, have positive weights and means within
+`[min, max]`, fractional weights and any `count` included. The argument uses
+only that correctly rounded operations are monotone in each argument:
 
-These are rounding effects of the size of a few ulps — or of the tolerated
-count mismatch — and not errors of the algorithm. Both could be removed by
-interpolating each segment between two knots with a single formula clamped to
-the segment's end values, with one scan direction for all `q`; that change is
-not part of this verification.
+1. `rank = q * count` does not decrease when `q` grows.
+2. Every `q` uses the same loop, which subtracts weights from `count` from the
+   last centroid down. So every rank interval has exactly one start, whatever
+   the rounding, and the starts do not decrease from the first centroid to the
+   last. The centroid found is the last one whose start is at or below
+   `rank`, which cannot move down when `rank` grows. `quantiles` computes the
+   same starts and finds the same centroid by binary search.
+3. Within a centroid, every step is a non-decreasing function of the previous
+   one: the relative position `(rank - start) / weight`, clamped to `[0, 1]`;
+   the profile, each branch of which combines the position only through
+   non-decreasing operations on non-negative factors; `interpolate` between the
+   two boundary values, which is non-decreasing in its fraction in both of its
+   branches; and the final clamp to the two boundary values.
+4. Across centroids, each centroid's estimates lie between its two boundary
+   values, and the computed boundary values never decrease: each one is
+   clamped to the means of the two centroids it separates, and the first and
+   the last are `min` and `max`.
+
+This argument is not mechanized: the Lean theorems are about exact
+arithmetic, and the differential test shows that Rust and the model compute
+the same bits, not that those bits are monotone. Regression tests in
+[`tests/quantile_regressions.rs`](../tests/quantile_regressions.rs) check it
+where 1.0 failed. They probe every centroid boundary and centre, and two ulps
+either side, of 3 000 digests built with `merge_sorted` and of 3 000 digests
+with fractional weights; probe around `q = 0.5` 20 000 digests whose `count`
+is off by up to `9e-10` relative, and a deserialized one; and require in all
+cases that `quantiles` returns the bits `estimate_quantile` returns. Each of
+these tests fails on the 1.0 interpolation.
+
+The theorems still need `count` to equal the total centroid weight, as `Inv`
+requires: only then is the estimate the one section 3 describes.
+Floating-point monotonicity does not need it.
 
 ## 7. Differential testing
 
@@ -345,7 +390,9 @@ included), `TDigest::new` with fractional, unsorted and too many centroids,
 `Centroid::add`, and resets. Batches have 1 to 3 000 values. After queries
 it compares the summary statistics (also before flushing), every centroid,
 23 scalar quantiles (including `q` just around `0.5`, negative and above one,
-and infinite), four bulk `quantiles` calls, ranks at centroid means, samples,
+and infinite) and the quantiles at the start and the centre of the rank
+intervals of the three outermost centroids at either end, with the next
+larger `f64`, four bulk `quantiles` calls, ranks at centroid means, samples,
 interpolated values and infinities, eleven trimmed-mean intervals (including
 empty, reversed and NaN bounds), and `mean`.
 
@@ -354,21 +401,32 @@ values, random bit patterns over every finite exponent including subnormals,
 `±f64::MAX` and other extremes (sums overflow, so the overflow guards of
 `merge`, `interpolate`, `fraction_between` and `mean` run), tight clusters
 (near-ties) and heavy-tailed values. The suite runs 240 scenarios with about
-1.45 million values and compares 103 787 outputs. It takes about three seconds
+1.32 million values and compares 126 975 outputs. It takes about three seconds
 in release mode, and also passes in debug mode, where every `debug_assert!` of
 the crate is active.
 
 **The test catches small changes.** Each of the following one-token
-mutations of the model makes it fail: `<=` instead of `<` in the
-two-way merge of `compress_sorted`; `>` instead of `>=` in the last-bucket
-test of `weight_limit`; starting `k_limit` at 1 instead of 2; `>` instead of
-`>=` in the right-to-left loop of `estimate_quantile`; a buffer of four
-instead of five times the compression; the opposite formula in `interpolate`;
-and removing the `is_finite` guard of `mean` or of `fraction_between`. The
-mutations that survive are equivalent: `k_to_q` returns exactly `0.5` from
-either branch at `k / d = 0.5`, the early `break` of `trimmed_mean` only skips
-centroids with no overlap, and the equal-means shortcut of `Centroid::merge`
-returns the same mean as the general path (`interpolate(m, m, f) = m`).
+mutations of the model's quantile interpolation makes it fail: `∧` instead of
+`∨` in the single-sample test of `boundary`; `+` instead of `-` before the
+second slope term of the Hermite polynomial; the two weights of the
+Fritsch–Butland mean swapped; `pos == 1` instead of `pos == 0` for the first
+centroid; `<` instead of `≤` in the single-sample test of
+`interpolateQuantile`; `<` instead of `≤` in the loop of `estimate_quantile`;
+the detached maximum in the first instead of the last centroid; `<` instead
+of `≤` in the sign test of the parabola; and a search result in `quantiles`
+that is not decremented. The four mutations that survive do not change a
+result, or only on inputs that rounding almost never produces: `∨` instead of
+`∧` in the test of `knotSlope` (with sorted means no secant is negative, and
+a zero secant makes the harmonic mean zero as well), `≤` instead of `<` at the
+centre of a single sample (both branches give the mean there), `<` instead of
+`≤` in the upper test of `clampTo` (both give the upper bound), and `≤` instead
+of `<` in the lower-third test of the profile (the two shapes differ only by
+rounding, and only when `3 t` rounds to exactly one). Elsewhere in the model,
+these mutations make it fail too: `<=` instead of `<` in the two-way merge of
+`compress_sorted`; `>` instead of `>=` in the last-bucket test of
+`weight_limit`; starting `k_limit` at 1 instead of 2; a buffer of four instead
+of five times the compression; the opposite formula in `interpolate`; and
+removing the `is_finite` guard of `mean` or of `fraction_between`.
 
 Without the executable the test is skipped with a notice, so that
 `cargo test` works without Lean. `TDIGEST_REQUIRE_LEAN_MODEL=1` turns the

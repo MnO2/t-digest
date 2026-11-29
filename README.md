@@ -278,9 +278,10 @@ any sequence of `push`, `flush`, `merge_sorted`, `merge_unsorted`, and
 The theorems hold in exact arithmetic. The Rust code is checked against the
 same Lean definitions evaluated in IEEE-754 arithmetic, bit for bit, on random
 operation traces. [docs/verification.md](docs/verification.md) gives the
-precise statements, what is not proved, and what the proofs revealed about
-floating-point behaviour: monotonicity holds up to a few ulps, and needs
-`count` to equal the total centroid weight.
+precise statements, what is not proved, and how far they carry over to
+floating point: quantile estimates are non-decreasing in `f64` too, by
+construction, even when `count` differs from the total centroid weight, and
+regression tests check this at every centroid boundary.
 
 ```bash
 ./scripts/verify.sh   # Lean proofs, axiom audit, lints, all tests incl. the differential test
@@ -295,17 +296,21 @@ distributions.
 
 | Sketch | Ingestion | Query | Size | Max rank error | Lognormal p99.9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tdigest 1.0.1**, one value at a time | 82 M/s | 18 ns | 1.6 kB | 2.3e-3 | 9.6% |
-| **tdigest 1.0.1**, one sorted batch | 615 M/s | 18 ns | 1.6 kB | 2.0e-4 | 5.4% |
-| tdigest 0.2.3, one value at a time | 4.3 M/s | 12 ns | — | 1.8e-3 | 2.2% |
-| datasketches 0.7.0 t-digest | 41 M/s | 45 ns | 2.5 kB | 1.1e-3 | 0.13% |
-| pdatastructs 0.7.0 t-digest | 39 M/s | 28 ns | 1.2 kB | 6.9e-4 | 4.8% |
-| sketches-ddsketch 0.4.2 | 177 M/s | 169 ns | 13 kB | 4.0e-1 | 0.10% |
-| datasketches 0.7.0 KLL | 38 M/s | 2.8 µs | 4.9 kB | 7.5e-3 | 9.9% |
+| **tdigest**, one value at a time | 79 M/s | 37 ns | 1.6 kB | 2.9e-3 | 4.9% |
+| **tdigest**, one sorted batch | 562 M/s | 37 ns | 1.6 kB | 9.5e-5 | 0.77% |
+| tdigest 1.0.1, one sorted batch | 543 M/s | 18 ns | 1.6 kB | 2.0e-4 | 5.4% |
+| tdigest 0.2.3, one value at a time | 4.2 M/s | 14 ns | — | 1.8e-3 | 2.2% |
+| datasketches 0.7.0 t-digest | 39 M/s | 46 ns | 2.5 kB | 1.1e-3 | 0.13% |
+| pdatastructs 0.7.0 t-digest | 37 M/s | 30 ns | 1.2 kB | 6.9e-4 | 4.8% |
+| sketches-ddsketch 0.4.2 | 173 M/s | 169 ns | 13 kB | 4.0e-1 | 0.10% |
+| datasketches 0.7.0 KLL | 36 M/s | 2.8 µs | 4.9 kB | 1.1e-2 | 27% |
 
-Ingesting in batches is both faster and more accurate than one value at a
-time. On skewed data the monotone interpolation of 1.0 costs tail accuracy
-compared with 0.2.3. DDSketch bounds the relative value error instead of the
+The **tdigest** rows are this repository, whose quantile interpolation
+reproduces each centroid's mean (see the [changelog](CHANGELOG.md)): on skewed
+data its tail estimates are several times more accurate than those of 1.0.1,
+at the cost of slower queries, and with one value at a time the rank error in
+the body of the distribution can grow. Ingesting in batches is both faster and
+more accurate than one value at a time. DDSketch bounds the relative value error instead of the
 rank error, and misplaces the plateau of repeated values in the adversarial
 input. [docs/benchmarks.md](docs/benchmarks.md) has the full tables, more
 crates, and the reasoning behind these observations.
