@@ -5,35 +5,59 @@ workstream that one agent can pick up and execute end to end.
 
 ## Workstreams
 
-| # | Plan | Priority | Depends on |
-|---|------|----------|------------|
-| 1 | [benchmarks.md](benchmarks.md) — criterion suite + accuracy harness | High | none |
-| 2 | [mutable-api.md](mutable-api.md) — buffered mutable ingestion API | High | 1 (to measure the win) |
-| 3 | [correctness.md](correctness.md) — NaN policy, `estimate_rank`, edge cases | High | none |
-| 4 | [testing.md](testing.md) — property tests, fuzzing, tighter assertions | Medium | none (best after 3) |
-| 5 | [performance.md](performance.md) — micro-optimizations | Medium | 1 (measure before/after) |
-| 6 | [packaging.md](packaging.md) — feature rename, no_std, docs, CI | Medium | none |
+All six workstreams have been carried out; the plans record the reasoning and,
+where it mattered, the measured outcome ("Execution result"). The
+[CHANGELOG](../../CHANGELOG.md) lists what shipped in which release.
 
-## Recommended order
+| # | Plan | Status |
+|---|------|--------|
+| 1 | [benchmarks.md](benchmarks.md) — criterion suite + accuracy harness | Done in 1.0.0 |
+| 2 | [mutable-api.md](mutable-api.md) — buffered mutable ingestion API | Done in 1.0.0 |
+| 3 | [correctness.md](correctness.md) — NaN policy, `estimate_rank`, edge cases | Done in 1.0.0 and 1.0.1 |
+| 4 | [testing.md](testing.md) — property tests, fuzzing, tighter assertions | Done in 1.0.0 and 1.0.1 |
+| 5 | [performance.md](performance.md) — micro-optimizations | Done in 1.0.0 and 1.0.1 |
+| 6 | [packaging.md](packaging.md) — feature rename, no_std, docs, CI | Done in 1.0.0 |
 
-1. **benchmarks** first — everything else becomes measurable.
-2. **mutable-api** and **correctness** next (independent of each other, can run in parallel).
-3. **testing**, **performance**, **packaging** in any order after that.
+Since then the algorithm has been verified in Lean 4 and compared with other
+crates ([verification.md](../verification.md),
+[benchmarks.md](../benchmarks.md)). Two open questions of these plans are
+settled by that work:
 
-## Future work (no plan written yet)
+- **The trailing re-sort** (performance item 3): in exact arithmetic the
+  compressed means are already sorted, so the sort only orders equal means by
+  weight (Lean: `compress_sorted`, `sortCentroids_means`). In floating point it
+  can also repair a mean that rounding moved below its predecessor, which is
+  one more reason it was kept.
+- **`quantiles` versus `estimate_quantile`** (performance item 6): the bulk
+  query finds the same centroid as the scalar one (Lean: `quantiles_eq_map`);
+  with fractional weights the two can differ in the last bit above the median.
 
-Deliberately deferred — larger lifts that need the accuracy harness (workstream 1)
-in place first to be evaluable:
+## Future work
 
-- **Interpolation refinement:** the current folly-style interpolation treats
-  weight-1 centroids like heavy ones; Dunning's reference implementation
-  special-cases singletons at the tails for better extreme-quantile (p99.9+)
-  accuracy. Measure with the accuracy harness before and after.
+In order of expected value; none has a plan yet.
+
+- **Monotone and tail-accurate interpolation.** The 1.0 interpolation is
+  proved monotone but is less accurate in the far tail of skewed data than
+  0.2.3's (lognormal p99.9: 5.4% against 0.79%; see
+  [benchmarks.md](../benchmarks.md#4-what-the-numbers-say)). Dunning's
+  reference implementation treats singleton centroids at the tails specially;
+  the DataSketches t-digest reaches 0.13%. Any candidate can be checked for
+  monotonicity in the Lean model before it is measured.
+- **Exact floating-point monotonicity.** The estimate can decrease by a few
+  ulps at centroid boundaries, and by the size of a tolerated `count`/weight
+  mismatch across `q = 0.5` ([verification.md](../verification.md#6-exact-arithmetic-and-floating-point)).
+  Interpolating each segment with one formula clamped to its end values, from
+  one scan direction, removes both.
+- **`merge_sorted` and scalar-query throughput.** Both are slower than in 0.2.3
+  (615 against 1126 M values/s, 17.8 against 12.4 ns). Profile before changing
+  anything.
+- **Streaming accuracy.** `push` is 4–15 times less accurate than one batch,
+  most likely because every flush recompresses the existing centroids; a
+  larger or adaptive buffer would trade memory for accuracy.
 - **Selectable scale functions (k0/k1/k2/k3):** `k_to_q` hardcodes one scale
   function; the t-digest paper's alternatives trade tail accuracy vs. centroid
   budget. API design question (const generic? enum field?) — needs a plan.
 - **CI benchmark regression tracking** (codspeed / bencher.dev).
-- **Comparative benchmarks** vs. the `tdigests` crate and an exact baseline.
 - **`Centroid::add` API cleanup** (leaks internal running-sum detail) — semver
   break, batch for 2.0.
 

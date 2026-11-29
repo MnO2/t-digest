@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- A Lean 4 model of the algorithm in `lean/`, generic in its number type, with proofs — for arbitrary
+  sequences of operations, in exact arithmetic — of bounded memory, exact summary statistics, conservation of
+  weight and mean by compression, and monotone, in-range quantile and rank estimates. The centroid-count and
+  buffer bounds are proved for every number type, IEEE-754 doubles included. An axiom audit runs on every build.
+- `tests/lean_differential.rs`, which compares the crate bit for bit with the Lean model evaluated in IEEE-754
+  arithmetic on random operation traces, and a CI job that builds the model and requires the test.
+- A benchmark against other Rust quantile sketches in `comparison/`, and a CI job that builds it.
+- `scripts/verify.sh`, `CONTRIBUTING.md`, a Traditional Chinese README, and `docs/verification.md`,
+  `docs/benchmarks.md` and a documentation index.
+
+### Documentation
+
+- State the guarantees of `estimate_quantile`, `quantiles`, `estimate_rank` and `trimmed_mean`, including where
+  floating-point rounding and fractional centroid weights cause differences of a few ulps.
+- Record the measured trade-off between the monotone interpolation introduced in 1.0 and tail accuracy on
+  skewed data, and the status of the improvement plans.
+- Link internal comments to the Lean theorems they correspond to.
+
 ## [1.0.1] - 2026-09-07
 
 ### Fixed

@@ -34,6 +34,19 @@
 //! NaN and positive or negative infinity are contract violations. Public
 //! ingestion methods check this in debug builds, but estimates are unspecified
 //! if non-finite values are supplied to a release build.
+//!
+//! ## Verification
+//!
+//! The algorithm is modelled in Lean 4. For any sequence of operations that
+//! respects the contracts above, the proofs show, in exact arithmetic, that a
+//! digest keeps at most `max_size` centroids, that `count`, `sum`, `min`,
+//! `max` and `mean` are exactly those of the inserted values, that compression
+//! conserves the total weight and the mean, and that quantile and rank
+//! estimates are monotone and stay within the range of the data. A
+//! differential test checks that this crate computes exactly what the model
+//! computes in IEEE-754 arithmetic. The precise statements, and how far they
+//! carry over to floating point, are in
+//! [`docs/verification.md`](https://github.com/MnO2/t-digest/blob/master/docs/verification.md).
 
 extern crate alloc;
 
@@ -121,6 +134,10 @@ impl Centroid {
         new_sum
     }
 
+    // Absorb `weight` samples with the given mean. In exact arithmetic every
+    // branch yields the weighted mean (Lean: `Centroid.merge_mean`,
+    // `Centroid.merge_moment`); the fallback to `interpolate` only catches
+    // overflow of `combined` and rounding outside the two means.
     fn merge(&mut self, mean: f64, weight: f64) {
         let new_weight = self.weight + weight;
         if self.mean == mean {
@@ -142,7 +159,9 @@ impl Centroid {
 }
 
 // Interpolate finite endpoints without overflowing their difference or losing
-// the convex bound to rounding when both endpoints are close to f64::MAX.
+// the convex bound to rounding when both endpoints are close to f64::MAX. All
+// three branches compute `left + (right - left) * fraction` in exact
+// arithmetic (Lean: `interpolate_eq`).
 fn interpolate(left: f64, right: f64, fraction: f64) -> f64 {
     if left == right {
         left
@@ -153,6 +172,8 @@ fn interpolate(left: f64, right: f64, fraction: f64) -> f64 {
     }
 }
 
+// `(value - left) / (right - left)`, halving the operands when the width
+// overflows (Lean: `fractionBetween_eq`).
 fn fraction_between(value: f64, left: f64, right: f64) -> f64 {
     let width = right - left;
     if width.is_finite() {
@@ -482,6 +503,10 @@ impl FromIterator<f64> for TDigest {
 }
 
 impl TDigest {
+    // The quadratic scale function: the first `k` of `d` buckets may reach up to
+    // quantile `2 (k/d)²` below the median and `1 - 2 (1 - k/d)²` above it. It
+    // maps `[0, d]` monotonically onto `[0, 1]` and is flat at both ends, which
+    // keeps the buckets at the tails small (Lean: `kToQ_mono`, `kToQ_symm`).
     fn k_to_q(k: f64, d: f64) -> f64 {
         let k_div_d = k / d;
         if k_div_d >= 0.5 {
@@ -495,7 +520,9 @@ impl TDigest {
     fn weight_limit(k: f64, max_size: usize, count: f64) -> f64 {
         if k >= max_size as f64 {
             // The final bucket must absorb the remaining weight even when
-            // count and accumulated centroid weights differ by roundoff.
+            // count and accumulated centroid weights differ by roundoff. This
+            // alone bounds a compression pass by `max_size` centroids, whatever
+            // the weights and `count` (Lean: `compress_length_le`).
             f64::INFINITY
         } else {
             Self::k_to_q(k, max_size as f64) * count
@@ -527,6 +554,8 @@ impl TDigest {
         }
         self.buffer.push(value);
 
+        // A full buffer is compressed at once, so it never holds more than
+        // `5 * max_size - 1` values between calls (Lean: `bounded_push`).
         if self.buffer.len() >= BUFFER_FACTOR.saturating_mul(self.max_size).max(1) {
             self.flush();
         }
@@ -614,6 +643,13 @@ impl TDigest {
         )
     }
 
+    // Merge the ascending `sorted_values`, as weight-one centroids, into the
+    // existing centroids and compress the combined stream in one greedy pass:
+    // a neighbour is absorbed while the running weight stays within the current
+    // bucket limit. Each emitted centroid is the weighted mean of a contiguous
+    // run of the stream, so the pass conserves the total weight and the first
+    // moment and keeps every mean within the input range (Lean:
+    // `compress_conserves`, `compress_means`, `inv_compressSorted`).
     fn compress_sorted(
         &self,
         sorted_values: &[f64],
@@ -639,6 +675,8 @@ impl TDigest {
         let mut iter_centroids = self.centroids.iter().peekable();
         let mut iter_sorted_values = sorted_values.iter().peekable();
 
+        // Two-way merge: an existing centroid goes first only if its mean is
+        // strictly smaller than the next value.
         let mut curr: Centroid = if let Some(c) = iter_centroids.peek() {
             let curr = **iter_sorted_values.peek().unwrap();
             if c.mean() < curr {
@@ -676,6 +714,10 @@ impl TDigest {
         }
 
         compressed.push(curr);
+        // In exact arithmetic the means are already non-decreasing, so this
+        // sort only orders equal means by weight (Lean: `compress_sorted`,
+        // `sortCentroids_means`); in floating point it also repairs means that
+        // rounding moved below their predecessor.
         compressed.sort();
 
         result.centroids = compressed;
@@ -734,6 +776,10 @@ impl TDigest {
             }
         }
 
+        // The same greedy pass as `compress_sorted`, over the centroids of all
+        // inputs: whatever their sizes and however the samples were split, the
+        // result keeps at most `max_size` centroids that conserve the total
+        // weight and the mean (Lean: `inv_mergeDigests`, `bounded_mergeDigests`).
         centroids.sort();
 
         let mut result = TDigest::new_with_size(max_size);
@@ -776,6 +822,12 @@ impl TDigest {
     /// Returns `None` if the digest is empty. Values below zero return the
     /// minimum; values above one return the maximum.
     ///
+    /// Each centroid's mean is placed at the centre of its rank interval, and
+    /// the estimate interpolates linearly in rank between neighbouring
+    /// centres, or between the outermost centres and the minimum or maximum.
+    /// The result always lies between [`TDigest::min`] and [`TDigest::max`],
+    /// and is non-decreasing in `q` up to floating-point rounding.
+    ///
     /// ```
     /// use tdigest::TDigest;
     ///
@@ -796,6 +848,12 @@ impl TDigest {
         let count = self.count;
         let rank: f64 = q * count;
 
+        // Find the centroid whose rank interval contains `rank`, and the weight
+        // before it: from the left for the lower half and from the right for
+        // the upper half. When `count` equals the total centroid weight, both
+        // loops find the same centroid (Lean: `scan_spec`), and the estimate
+        // is monotone in `q` (Lean: `estimateQuantile_spec`,
+        // `estimateQuantile_mono`).
         let mut pos: usize;
         let mut t: f64;
         if q > 0.5 {
@@ -838,7 +896,9 @@ impl TDigest {
     /// Estimate several quantiles with one cumulative-weight pass.
     ///
     /// Quantiles do not need to be sorted. Each result has the same semantics as
-    /// [`TDigest::estimate_quantile`].
+    /// [`TDigest::estimate_quantile`]: for digests built by ingestion the
+    /// results are identical, and with fractional centroid weights they can
+    /// differ in the last bit above the median.
     ///
     /// ```
     /// use tdigest::TDigest;
@@ -870,6 +930,8 @@ impl TDigest {
             })
             .collect();
 
+        // The binary search finds the centroid the scalar loops find (Lean:
+        // `quantiles_eq_map`).
         qs.iter()
             .map(|q| {
                 if *q <= 0.0 {
@@ -895,6 +957,10 @@ impl TDigest {
         let offset = (rank - weight_before) / centroid.weight() - 0.5;
         // Interpolate between centroid centers in rank space. Using a local
         // slope across both neighbors can jump backwards at bucket boundaries.
+        // Below the centre of centroid `pos` this is the line to the previous
+        // centre (or to `min`), above it the line to the next centre (or to
+        // `max`); in exact arithmetic both clamps below never change a value
+        // (Lean: `interpolateQuantile_spec`).
         let (neighbor, weight_fraction) = if offset < 0.0 {
             if pos == 0 {
                 (self.min.unwrap(), 1.0)
@@ -926,7 +992,9 @@ impl TDigest {
     /// Returns `None` if the digest is empty. Values at or below the minimum
     /// return zero; values at or above the maximum return one. For a constant
     /// digest, the rank is one at the constant value. This is a smooth estimate,
-    /// rather than an exact count of samples at repeated values.
+    /// rather than an exact count of samples at repeated values. The result
+    /// lies in `[0, 1]` and is non-decreasing in `value` up to floating-point
+    /// rounding.
     ///
     /// ```
     /// use tdigest::TDigest;
@@ -966,6 +1034,10 @@ impl TDigest {
             return Some((rank / self.count).clamp(0.0, 1.0));
         }
 
+        // Interpolate in value space between the centres of neighbouring
+        // centroids. A value reaches the pair `(i, i + 1)` only if it exceeds
+        // mean `i`, so the rank never decreases, equal means included (Lean:
+        // `estimateRank_mono`).
         let mut weight_before = 0.0;
         for pair in self.centroids.windows(2) {
             let left = &pair[0];
@@ -998,7 +1070,9 @@ impl TDigest {
     /// Estimate the mean of values between quantiles `lo` and `hi`.
     ///
     /// Quantiles are clamped to `[0.0, 1.0]`. Returns `None` if the digest is
-    /// empty, either bound is NaN, or the resulting interval is empty.
+    /// empty, either bound is NaN, or the resulting interval is empty. Up to
+    /// floating-point rounding, the result lies between [`TDigest::min`] and
+    /// [`TDigest::max`], and over `[0.0, 1.0]` it is the mean of all values.
     ///
     /// ```
     /// use tdigest::TDigest;

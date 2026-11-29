@@ -262,6 +262,21 @@ digests can improve some estimates and worsen others. Near zero, consult
 absolute error because relative error exaggerates small differences; inspect
 the bimodal median to see the effect of interpolation across a sparse region.
 
+[benchmarks.md](benchmarks.md) has the full tables, a comparison with other
+Rust quantile sketches on the same data, and a discussion of the trade-off
+between the monotone interpolation and tail accuracy on skewed data.
+
+## Verification
+
+The algorithm is modelled in Lean 4 in [`lean/`](../lean). The proofs show,
+in exact arithmetic and for any sequence of operations, that a digest keeps
+at most `max_size` centroids, that its summary statistics are exact, that
+compression conserves weight and mean, and that quantile and rank estimates
+are monotone and stay within the range of the data. A differential test
+checks that the Rust code computes bit for bit what the model computes in
+IEEE-754 arithmetic. [verification.md](verification.md) has the theorems,
+their limits, and what they revealed about floating-point behaviour.
+
 ## Serde support
 
 When the `serde` feature is enabled, both `TDigest` and `Centroid` support
@@ -315,23 +330,37 @@ enables serde's `std` support when serde is active. Building with
 ```text
 t-digest/
 ├── src/
-│   └── lib.rs           # Library code, unit tests, and property tests
-├── tests/               # Public API regression tests
-├── docs/
-│   └── architecture.md  # This file
+│   └── lib.rs                  # Library code, unit tests, and property tests
+├── tests/
+│   ├── audit_regressions.rs    # Constructor, serde validation regressions
+│   ├── numeric_regressions.rs  # Overflow, ordering, interpolation regressions
+│   └── lean_differential.rs    # Bit-for-bit comparison with the Lean model
+├── lean/                       # Lean 4 model, proofs, and the tdigest-model executable
+│   ├── TDigest/                # Model, theorems, axiom audit (see lean/README.md)
+│   └── Main.lean               # Trace replayer used by the differential test
 ├── benches/
-│   └── tdigest.rs       # Criterion ingestion, merge, and query benchmarks
+│   └── tdigest.rs              # Criterion ingestion, merge, and query benchmarks
 ├── examples/
-│   └── accuracy.rs      # Deterministic distribution accuracy comparison
+│   └── accuracy.rs             # Deterministic distribution accuracy comparison
+├── comparison/                 # Separate package: benchmark against other sketch crates
 ├── fuzz/
 │   └── fuzz_targets/
-│       └── merge.rs     # cargo-fuzz merge and query invariants
-├── Cargo.toml           # Package metadata, features, dependencies
-├── CHANGELOG.md         # Version history
-├── LICENSE              # Apache-2.0
-├── rustfmt.toml         # Formatting config (max_width = 120)
+│       └── merge.rs            # cargo-fuzz merge and query invariants
+├── docs/
+│   ├── README.md               # Documentation index
+│   ├── architecture.md         # This file
+│   ├── verification.md         # What is proved, and how the code is tied to it
+│   ├── benchmarks.md           # Throughput, accuracy, comparison with other crates
+│   └── plans/                  # Improvement plans and their status
+├── scripts/
+│   └── verify.sh               # Proofs, lints, and every test in one command
+├── Cargo.toml                  # Package metadata, features, dependencies
+├── CHANGELOG.md                # Version history
+├── CONTRIBUTING.md             # Checks, ground rules, keeping model and code in sync
+├── LICENSE                     # Apache-2.0
+├── rustfmt.toml                # Formatting config (max_width = 120)
 └── .github/
     └── workflows/
-        ├── CI.yml       # Tests, MSRV, no_std, lint, docs, semver, coverage
-        └── fuzz.yml     # Manually triggered nightly fuzz smoke run
+        ├── CI.yml              # Tests, MSRV, no_std, lint, docs, semver, coverage, Lean
+        └── fuzz.yml            # Manually triggered nightly fuzz smoke run
 ```

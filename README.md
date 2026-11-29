@@ -6,6 +6,8 @@
 [![docs.rs](https://docs.rs/tdigest/badge.svg)](https://docs.rs/tdigest)
 [![License: Apache-2.0](https://img.shields.io/crates/l/tdigest.svg)](LICENSE)
 
+**English** | [繁體中文](README.zh-TW.md)
+
 A Rust implementation of the [t-digest](https://arxiv.org/abs/1902.04023) data structure for accurate online accumulation of rank-based statistics such as quantiles and trimmed means, using a variant of 1-dimensional k-means clustering.
 
 This implementation follows Facebook's [folly TDigest](https://github.com/facebook/folly/blob/master/folly/stats/TDigest.cpp).
@@ -15,6 +17,7 @@ This implementation follows Facebook's [folly TDigest](https://github.com/facebo
 - **Approximate quantiles** with finer resolution at the tails (p99, p99.9)
 - **Mergeable** -- combine digests computed on different machines or threads
 - **Compact** -- retained state scales with the compression factor, rather than the number of samples
+- **Verified algorithm** -- a Lean 4 model proves bounded memory, exact summary statistics, and monotone quantile and rank estimates, and the code is tested bit for bit against it ([details](#verification))
 - **No dependencies** by default (optional `serde` support behind a feature flag)
 - **`no_std` + `alloc` support**, including serde without its `std` feature
 
@@ -256,28 +259,93 @@ tdigest = { version = "1.0", default-features = false }
 
 Serde also works in this configuration by adding `features = ["serde"]`.
 
-## Accuracy
+## Verification
 
-Run `cargo run --release --example accuracy` to compare estimated and exact
-quantiles across deterministic uniform, normal, lognormal, exponential, bimodal,
-and adversarial distributions. See [architecture and internals](docs/architecture.md#measured-accuracy)
-for a summary of the measured error profile.
+The algorithm is modelled in [Lean 4](lean/), and the following are proved for
+any sequence of `push`, `flush`, `merge_sorted`, `merge_unsorted`, and
+`merge_digests` calls that respects the API contracts:
+
+- **Bounded memory:** at most `max_size` centroids, and an ingestion buffer
+  below `5 * max_size` values.
+- **Exact statistics:** `count`, `sum`, `min`, `max`, and `mean` are exactly
+  those of the inserted values, also before `flush`.
+- **Lossless compression:** the centroid weights count the inserted values, and
+  their weighted mean is the mean of the values.
+- **Sound estimates:** `estimate_quantile` is monotone in `q` and stays within
+  `[min, max]`, and `quantiles` returns the same values; `estimate_rank` is
+  monotone and within `[0, 1]`; `trimmed_mean(0.0, 1.0)` is the mean.
+
+The theorems hold in exact arithmetic. The Rust code is checked against the
+same Lean definitions evaluated in IEEE-754 arithmetic, bit for bit, on random
+operation traces. [docs/verification.md](docs/verification.md) gives the
+precise statements, what is not proved, and what the proofs revealed about
+floating-point behaviour: monotonicity holds up to a few ulps, and needs
+`count` to equal the total centroid weight.
+
+```bash
+./scripts/verify.sh   # Lean proofs, axiom audit, lints, all tests incl. the differential test
+```
+
+## Performance and accuracy
+
+One thread, one million values per distribution, compression 100, on an Apple
+M4 Pro. Rank error is the distance between `q` and the fraction of values below
+the estimate, maximized over seven quantiles from p0.1 to p99.9 and six
+distributions.
+
+| Sketch | Ingestion | Query | Size | Max rank error | Lognormal p99.9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **tdigest 1.0.1**, one value at a time | 82 M/s | 18 ns | 1.6 kB | 2.3e-3 | 9.6% |
+| **tdigest 1.0.1**, one sorted batch | 615 M/s | 18 ns | 1.6 kB | 2.0e-4 | 5.4% |
+| tdigest 0.2.3, one value at a time | 4.3 M/s | 12 ns | — | 1.8e-3 | 2.2% |
+| datasketches 0.7.0 t-digest | 41 M/s | 45 ns | 2.5 kB | 1.1e-3 | 0.13% |
+| pdatastructs 0.7.0 t-digest | 39 M/s | 28 ns | 1.2 kB | 6.9e-4 | 4.8% |
+| sketches-ddsketch 0.4.2 | 177 M/s | 169 ns | 13 kB | 4.0e-1 | 0.10% |
+| datasketches 0.7.0 KLL | 38 M/s | 2.8 µs | 4.9 kB | 7.5e-3 | 9.9% |
+
+Ingesting in batches is both faster and more accurate than one value at a
+time. On skewed data the monotone interpolation of 1.0 costs tail accuracy
+compared with 0.2.3. DDSketch bounds the relative value error instead of the
+rank error, and misplaces the plateau of repeated values in the adversarial
+input. [docs/benchmarks.md](docs/benchmarks.md) has the full tables, more
+crates, and the reasoning behind these observations.
+
+```bash
+cargo bench                                   # Criterion benchmarks of this crate
+cargo run --release --example accuracy        # exact vs. estimated quantiles, six distributions
+cd comparison && cargo run --release          # comparison with other quantile sketches
+```
 
 The crate does not provide a distribution-independent error bound. Tail
 resolution improves with compression size, but skew, repeated values, gaps in
 the distribution, batch boundaries, and merge order can affect estimates.
 
-## Benchmarks
+## Repository layout
 
-Run `cargo bench` to measure sorted and unsorted batch ingestion, incremental
-ingestion, digest merging, quantile queries, and compression-size sensitivity.
-The benchmark inputs use fixed random seeds so results can be compared across
-changes. Run `cargo run --release --example accuracy` for the accuracy harness.
+| Path | Contents |
+| --- | --- |
+| [`src/lib.rs`](src/lib.rs) | The library, with unit and property tests |
+| [`tests/`](tests) | Public-API regression tests and the differential test against the Lean model |
+| [`lean/`](lean) | Lean 4 model, proofs, axiom audit, and the `tdigest-model` executable |
+| [`benches/`](benches), [`examples/`](examples) | Criterion benchmarks and the accuracy harness |
+| [`comparison/`](comparison) | Benchmark against other Rust quantile sketches (separate package) |
+| [`fuzz/`](fuzz) | cargo-fuzz target (separate package, nightly) |
+| [`docs/`](docs) | Architecture, verification, benchmarks, and improvement plans |
+| [`scripts/verify.sh`](scripts/verify.sh) | Every check in one command |
 
 ## Documentation
 
 - [API docs on docs.rs](https://docs.rs/tdigest)
 - [Architecture and internals](docs/architecture.md)
+- [Verification](docs/verification.md)
+- [Benchmarks](docs/benchmarks.md)
+- [Documentation index](docs/README.md)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short: run `./scripts/verify.sh`,
+and change `lean/TDigest/Model.lean` together with `src/lib.rs` whenever a
+change affects results.
 
 ## License
 
