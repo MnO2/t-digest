@@ -81,6 +81,7 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+      - run: cargo fmt --manifest-path comparison/Cargo.toml -- --check
 
   clippy:
     name: Clippy
@@ -106,3 +107,60 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: obi1kenobi/cargo-semver-checks-action@v2
+
+  comparison:
+    name: Comparison benchmark builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # A separate package with its own dependencies; build it so that it
+      # keeps up with the library's API.
+      - run: cargo clippy --manifest-path comparison/Cargo.toml --release -- -D warnings
+
+  verified-model:
+    name: Lean proofs and differential test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan and the pinned Lean toolchain
+        run: |
+          set -euo pipefail
+          curl --retry 5 --retry-all-errors -sSfL \
+            https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          # Fetch the toolchain here, with retries, so that a failed download
+          # is not mistaken for a failed proof in the next step.
+          toolchain="$(cat lean/lean-toolchain)"
+          for attempt in 1 2 3; do
+            if "$HOME/.elan/bin/elan" toolchain install "$toolchain"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::could not install the Lean toolchain $toolchain"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: Check the proofs, audit the axioms, build the model
+        working-directory: lean
+        run: |
+          set -o pipefail
+          if ! lake build 2>&1 | tee "$RUNNER_TEMP/lake.log"; then
+            # Repeat the decisive lines as annotations, which are visible on
+            # the run summary without opening the full log.
+            grep -E "error|✖" "$RUNNER_TEMP/lake.log" | tail -n 8 | while IFS= read -r line; do
+              echo "::error title=lake build::$line"
+            done
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Differential test of the Rust digest against the Lean model
+        run: |
+          cargo test --release --test lean_differential -- --nocapture
+          cargo test --test lean_differential -- --nocapture
+        env:
+          TDIGEST_REQUIRE_LEAN_MODEL: "1"
