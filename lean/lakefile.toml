@@ -1,0 +1,10 @@
+name = "tdigest"
+version = "0.1.0"
+defaultTargets = ["TDigest", "tdigest-model"]
+
+[[lean_lib]]
+name = "TDigest"
+
+[[lean_exe]]
+name = "tdigest-model"
+root = "Main"
