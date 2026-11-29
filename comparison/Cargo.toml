@@ -1,0 +1,30 @@
+[package]
+name = "tdigest-comparison"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Benchmark of tdigest against other Rust quantile-sketch crates"
+
+# Deliberately not part of the root package: `tdigest` has no dependencies by
+# default, and this benchmark pulls in the crates it is compared against.
+[workspace]
+
+# Versions are pinned exactly so that a run measures what its output says; the
+# output reads the versions back from Cargo.lock.
+[dependencies]
+tdigest = { path = ".." }
+# The previous release line of this crate, under another name.
+tdigest_02 = { package = "tdigest", version = "=0.2.3" }
+tdigests = "=1.0.1"
+# The t-digest module is gated behind the `rand` feature.
+pdatastructs = { version = "=0.7.0", default-features = false, features = ["rand"] }
+datasketches = { version = "=0.7.0", features = ["tdigest", "kll"] }
+sketches-ddsketch = "=0.4.2"
+quantiles = "=0.7.1"
+# The same generators and versions as `examples/accuracy.rs`, so that the data
+# are identical.
+rand = "=0.8.5"
+rand_distr = "=0.4.3"
+
+[profile.release]
+codegen-units = 1
