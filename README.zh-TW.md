@@ -268,15 +268,17 @@ IEEE-754 算術執行的結果。[docs/verification.md](docs/verification.md) �
 
 | Sketch | 輸入速度 | 查詢 | 大小 | 最大排名誤差 | 對數常態 p99.9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tdigest 1.0.1**，逐一插入 | 82 M/s | 18 ns | 1.6 kB | 2.3e-3 | 9.6% |
-| **tdigest 1.0.1**，一次排序好的批次 | 615 M/s | 18 ns | 1.6 kB | 2.0e-4 | 5.4% |
+| **tdigest**，逐一插入 | 80 M/s | 16 ns | 1.6 kB | 2.3e-3 | 9.6% |
+| **tdigest**，一次排序好的批次 | 1008 M/s | 16 ns | 1.6 kB | 2.0e-4 | 5.4% |
 | tdigest 0.2.3，逐一插入 | 4.3 M/s | 12 ns | — | 1.8e-3 | 2.2% |
 | datasketches 0.7.0 t-digest | 41 M/s | 45 ns | 2.5 kB | 1.1e-3 | 0.13% |
 | pdatastructs 0.7.0 t-digest | 39 M/s | 28 ns | 1.2 kB | 6.9e-4 | 4.8% |
 | sketches-ddsketch 0.4.2 | 177 M/s | 169 ns | 13 kB | 4.0e-1 | 0.10% |
 | datasketches 0.7.0 KLL | 38 M/s | 2.8 µs | 4.9 kB | 7.5e-3 | 9.9% |
 
-批次輸入比逐一插入更快也更準確。在偏斜的資料上，1.0 的單調內插比 0.2.3 損失了尾端的
+**tdigest** 這兩列是本儲存庫目前的程式碼，計算結果與 1.0.1 版完全相同，但排序好的批次輸入快了
+1.6 倍（1.0.1 版：615 M/s），單次查詢快了約 1.5 ns（1.0.1 版：18 ns），見
+[變更紀錄](CHANGELOG.md)。批次輸入比逐一插入更快也更準確。在偏斜的資料上，1.0 的單調內插比 0.2.3 損失了尾端的
 準確度。DDSketch 保證的是值的相對誤差而非排名誤差，在 adversarial 輸入中重複值形成的高原
 上會放錯位置。完整的表格、更多 crate 與這些觀察的根據，見
 [docs/benchmarks.md](docs/benchmarks.md)。

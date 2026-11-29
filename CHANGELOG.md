@@ -22,11 +22,12 @@ All notable changes to this project will be documented in this file.
   bit, in less time. The sum of the new values is accumulated in the compression pass instead of in a separate
   pass, the two-way merge no longer goes through `Peekable` iterators, and long runs of values are compressed two
   buckets at a time. Bucket boundaries depend only on weights, so two buckets' chains of dependent mean updates run
-  side by side. On an Apple M4 Pro, one million sorted values go into an empty digest in 0.89 ms instead of 1.6 ms
-  (1.12 instead of 0.62 billion values per second, as fast as 0.2.3), and `merge_digests` of 100 digests takes 137
-  instead of 184 µs.
-- `estimate_quantile` inlines its interpolation step: 14.4–15.0 instead of 15.8–16.4 ns per quantile over 1000
-  sorted quantiles, and 15.5–16.4 instead of 18.6–19.1 ns over shuffled ones.
+  side by side. On an Apple M4 Pro, a sorted batch of one million values goes in at 1008 instead of 619 million
+  values per second, as fast as 0.2.3. Criterion's `merge_sorted` benchmarks are 1.6 times faster from 10 000
+  values on, and `merge_digests` of 100 digests is 1.3 times faster.
+- `estimate_quantile` always inlines its interpolation step: 16.1–16.9 instead of 17.2–18.6 ns per quantile in
+  the comparison with other crates. A single quantile is still about 2.5 ns slower than in 0.2.3: 1.0's monotone
+  interpolation is a longer chain of dependent operations.
 
 ### Documentation
 

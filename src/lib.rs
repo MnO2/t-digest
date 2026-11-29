@@ -1897,6 +1897,22 @@ mod tests {
         assert!(two_lane_runs > 10, "only {two_lane_runs} runs took two lanes");
     }
 
+    #[test]
+    fn test_two_lanes_in_the_top_buckets() {
+        // Values above every centroid of a large digest fill its last
+        // buckets, which shrink towards the end: the second lane then has more
+        // buckets than the first and, for some lengths, runs out first.
+        let base = TDigest::new_with_size(1_000).merge_sorted((0..1_000_000).map(f64::from).collect());
+        for n in (12_000..12_400).step_by(3) {
+            let values: Vec<f64> = (0..n).map(|i| 2e6 + i as f64).collect();
+            let count = base.count + n as f64;
+            let (expected, expected_sum) = compress_reference(&base, &values, count);
+            let (actual, actual_sum) = base.compress_sorted(&values, count);
+            assert_eq!(bits(&actual), bits(&expected), "n {n}");
+            assert_eq!(actual_sum.to_bits(), expected_sum.to_bits(), "n {n}");
+        }
+    }
+
     #[cfg(feature = "serde")]
     #[test]
     fn test_serde_round_trip() {

@@ -49,9 +49,10 @@ In order of expected value; none has a plan yet.
   Interpolating each segment with one formula clamped to its end values, from
   one scan direction, removes both.
 - **Scalar-query latency.** Performance item 7 made `merge_sorted` as fast as
-  in 0.2.3 again, but a single `estimate_quantile` on sorted quantiles is still
-  about 2 ns slower: after the scan, 1.0's monotone interpolation is a longer
-  chain of dependent operations. For digests with integer weights, the scan
+  in 0.2.3 again (1008 against 1019 M values/s in the same run), but a single
+  `estimate_quantile` is still about 2.5 ns slower (16.1 against 13.6 ns):
+  after the scan, 1.0's monotone interpolation is a longer chain of dependent
+  operations. For digests with integer weights, the scan
   itself could add four weights per dependent addition, exactly. In a prototype
   that cut 2–3 ns of latency, but it brought nothing on sorted-quantile
   throughput

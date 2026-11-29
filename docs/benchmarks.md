@@ -4,7 +4,8 @@ All numbers on this page were measured on one machine and are meant to be
 reproduced on yours; the commands are given with each table.
 
 * **Machine:** Apple M4 Pro (12 cores), 24 GB RAM, macOS 27.0.1, with an
-  ordinary desktop background load (load average about 3.7).
+  ordinary desktop background load (load average about 3.7, and 3 to 9 for
+  the speed measurements of sections 1, 3 and 5).
 * **Toolchain:** rustc 1.97.0, `--release`.
 * **Everything is single-threaded.**
 
@@ -24,30 +25,36 @@ cargo bench
 
 [`benches/tdigest.rs`](../benches/tdigest.rs) uses Criterion with fixed seeds.
 Values are uniform in `[-1e6, 1e6)`, and the compression size is 100 unless
-stated otherwise. The table gives Criterion's median time; throughput is
-derived from it.
+stated otherwise. The table gives Criterion's median time, the lower of two
+runs, for this repository after the changes of
+[section 5](#5-where-101-lost-time-against-023); throughput is derived from it.
+Section 5 also has the same runs for 1.0.1.
 
 | Benchmark | Input | Time | Throughput |
 | --- | --- | ---: | ---: |
-| `merge_sorted` into an empty digest | 10 000 sorted values | 18.2 µs | 549 M values/s |
-| | 100 000 | 172 µs | 580 M values/s |
-| | 1 000 000 | 1.75 ms | 572 M values/s |
-| `merge_unsorted` into an empty digest | 10 000 values | 89.4 µs | 112 M values/s |
-| | 100 000 | 1.11 ms | 90 M values/s |
-| | 1 000 000 | 13.5 ms | 74 M values/s |
-| one value at a time, `push` + `flush` | 10 000 values | 107 µs | 93 M values/s |
-| one value at a time, `merge_unsorted(vec![v])` | 10 000 values | 2.53 ms | 4.0 M values/s |
-| `merge_sorted` of a small batch | 1 / 10 / 100 values | 35 / 57 / 292 ns | |
-| `flush` into a digest of 10 000 values | 1 / 100 / 499 pending values | 274 ns / 874 ns / 3.76 µs | |
-| `merge_digests` | 10 digests of 1 000 values | 15.2 µs | |
-| | 100 digests of 1 000 values | 210 µs | |
-| `estimate_quantile` on 100 000 values | p50 / p99 | 19.6 / 4.2 ns | |
-| | 100 quantiles, one call each | 1.37 µs | 13.7 ns per quantile |
-| `quantiles` | 100 quantiles at once | 776 ns | 7.8 ns per quantile |
-| | none / p50 / p99 | 3.4 / 36.7 / 18.3 ns | |
-| `merge_sorted` of 100 000 sorted values | compression 50 / 100 / 500 | 180 / 180 / 181 µs | |
+| `merge_sorted` into an empty digest | 10 000 sorted values | 11.8 µs | 847 M values/s |
+| | 100 000 | 108 µs | 926 M values/s |
+| | 1 000 000 | 1.08 ms | 926 M values/s |
+| `merge_unsorted` into an empty digest | 10 000 values | 83.9 µs | 119 M values/s |
+| | 100 000 | 1.01 ms | 99 M values/s |
+| | 1 000 000 | 13.0 ms | 77 M values/s |
+| one value at a time, `push` + `flush` | 10 000 values | 105 µs | 95 M values/s |
+| one value at a time, `merge_unsorted(vec![v])` | 10 000 values | 2.10 ms | 4.8 M values/s |
+| `merge_sorted` of a small batch | 1 / 10 / 100 values | 33 / 50 / 231 ns | |
+| `flush` into a digest of 10 000 values | 1 / 100 / 499 pending values | 206 ns / 758 ns / 3.53 µs | |
+| `merge_digests` | 10 digests of 1 000 values | 14.1 µs | |
+| | 100 digests of 1 000 values | 160 µs | |
+| `estimate_quantile` on 100 000 values | p50 / p99 | 19.4 / 4.1 ns | |
+| | 100 quantiles, one call each | 1.31 µs | 13.1 ns per quantile |
+| `quantiles` | 100 quantiles at once | 770 ns | 7.7 ns per quantile |
+| | none / p50 / p99 | 3.3 / 39.4 / 19.8 ns | |
+| `merge_sorted` of 100 000 sorted values | compression 50 / 100 / 500 | 108 / 108 / 112 µs | |
 
-* Buffered `push` is 24 times faster than inserting one value at a time
+The timed closure includes copying the input vector, which is one reason
+why `merge_sorted` of one million values takes 1.08 ms here and 0.99 ms
+(1008 M values/s) in section 3.
+
+* Buffered `push` is 20 times faster than inserting one value at a time
   through the immutable API, which recompresses on every call.
 * `estimate_quantile` walks from the nearer end: p99 visits a handful of tail
   centroids, p50 half of them. `quantiles` builds the cumulative weights once
@@ -172,16 +179,24 @@ prints the errors at p50 and p99.
 
 | Sketch | stream (M values/s) | batch (M values/s) | sorted batch (M values/s) | merge of 100 | query | bulk query (per quantile) |
 |---|---:|---:|---:|---:|---:|---:|
-| exact (sort a `Vec`) | 76.9 | 83.1 | n/a | 12.2 ms | 0.64 ns | n/a |
-| **tdigest 1.0.1** | 81.6 | 74.3 | 615 | 206 µs | 17.8 ns | 11.3 ns |
-| tdigest 0.2.3 | 4.31 | 68.7 | 1126 | 205 µs | 12.4 ns | n/a |
-| tdigests 1.0.1 | n/a | 37.8 | 136 | 1.95 ms | 68.8 ns | n/a |
-| pdatastructs 0.7.0 | 38.8 | n/a | n/a | n/a | 28.2 ns | n/a |
-| datasketches t-digest | 41.4 | n/a | n/a | 274 µs | 45.2 ns | 2.60 ns |
-| sketches-ddsketch | 177 | n/a | n/a | 28.2 µs | 169 ns | n/a |
-| quantiles CKMS | 1.10 | n/a | n/a | 736 ms | 1.84 ms | n/a |
-| quantiles GK | 3.89 | n/a | n/a | n/a | 109 ns | n/a |
-| datasketches KLL | 37.5 | n/a | n/a | 291 µs | 2.80 µs | 12.4 ns |
+| exact (sort a `Vec`) | 75.0 | 84.6 | n/a | 12.4 ms | 0.66 ns | n/a |
+| **tdigest, this repository** | 80.4 | 75.2 | 1008 | 154 µs | 16.1 ns | 9.25 ns |
+| tdigest 1.0.1, the release | 81.6 | 73.4 | 619 | 200 µs | 17.2 ns | 9.66 ns |
+| tdigest 0.2.3 | 4.25 | 67.3 | 1019 | 213 µs | 13.6 ns | n/a |
+| tdigests 1.0.1 | n/a | 35.6 | 124 | 2.12 ms | 75.1 ns | n/a |
+| pdatastructs 0.7.0 | 37.4 | n/a | n/a | n/a | 29.1 ns | n/a |
+| datasketches t-digest | 40.5 | n/a | n/a | 282 µs | 45.6 ns | 2.47 ns |
+| sketches-ddsketch | 173 | n/a | n/a | 28.4 µs | 183 ns | n/a |
+| quantiles CKMS | 1.07 | n/a | n/a | 739 ms | 2.01 ms | n/a |
+| quantiles GK | 3.81 | n/a | n/a | n/a | 109 ns | n/a |
+| datasketches KLL | 35.4 | n/a | n/a | 319 µs | 2.81 µs | 12.5 ns |
+
+This table was measured under a heavier background load (load average about
+5) than the rest of this page. Its rows come from one run of the comparison on
+this repository, which prints itself as `tdigest 1.0.1`, the version in
+`Cargo.toml`. The row of the 1.0.1 release comes from the same harness run on
+the 1.0.1 source, alternating with that run; see section 5. Both compute the
+same results, so all other tables on this page hold for both.
 
 Queries are the mean over the 1000 quantiles `(i + 0.5) / 1000`.
 
@@ -205,11 +220,12 @@ crate's push buffer adds `5 × max_size` values (4 kB) once `push` is used.
 
 ## 4. What the numbers say
 
-**Speed and size.** `push` ingests about 82 million values per second, the
+**Speed and size.** `push` ingests about 80 million values per second, the
 fastest single-value insertion among the t-digests here and 19 times faster
 than 0.2's one-value merges. Only DDSketch, which updates a bin and never
-compresses, is faster. Merging 100 digests takes 0.2 ms, and the state is
-1.6 kB for any input size.
+compresses, is faster. A sorted batch goes in at about one billion values per
+second, merging 100 digests takes 0.15 ms, and the state is 1.6 kB for any
+input size.
 
 **Accuracy in the body of the distribution.** After one batch, this crate's
 largest rank error is at most 2 × 10⁻⁴ on every input, on par with the other
@@ -238,11 +254,14 @@ time together with centroids that already summarize everything before, so the
 same centroids are recompressed over and over. Merging 100 independently built
 digests lies in between. Larger batches give better digests.
 
-**Two regressions against 0.2.3, now fixed.** In 1.0.1, `merge_sorted` ingested
-615 against 1126 million values per second, and a single `estimate_quantile`
-took 17.8 against 12.4 ns. Section 5 has the profile. After the changes,
-`merge_sorted` is as fast as 0.2.3, and a query is about 1.5 ns faster than in
-1.0.1; the speed rows above were measured on 1.0.1 and have not been rerun yet.
+**Two regressions against 0.2.3, one of them fixed.** In 1.0.1, `merge_sorted`
+ingested 615 against 1126 million values per second, and a single
+`estimate_quantile` took 17.8 against 12.4 ns. Section 5 has the profile and
+the changes. `merge_sorted` is now as fast as 0.2.3 (1008 against 1019 million
+values per second in the same run). A single query is 1.1 to 1.7 ns faster
+than in 1.0.1, but still about 2.5 ns slower than in 0.2.3 (16.1 against
+13.6 ns). The remainder is the longer dependency chain of the monotone
+interpolation, which cannot be shortened without changing results.
 
 **Elsewhere.** Merging CKMS sketches from the `quantiles` crate with `+=`
 yields a rank error of 0.16 on every input; merging the chunks of
@@ -281,26 +300,57 @@ two lanes that are built side by side, and the sum follows the values in
 order. Two lanes pay from about 12 values per bucket on; this was measured for
 compression sizes 2 to 1000, and below that the plain loop is used.
 
-| Workload, best of 15 to 3000 runs | 1.0.1 | now | 0.2.3 |
+Criterion (`cargo bench`), median, the lower of two runs of each version,
+alternating:
+
+| Benchmark | 1.0.1 | now | Speed-up |
 | --- | ---: | ---: | ---: |
-| 1 000 000 sorted values into an empty digest | 1.59–1.82 ms | 0.89 ms | 0.89 ms |
-| 8 192 sorted values, compression 100 / 500 | 13.7 / 15.5 µs | 7.5 / 8.8 µs | 7.8 / 9.7 µs |
-| 128 sorted values, compression 100 | 0.25 µs | 0.17 µs | 0.21 µs |
-| 1 000 000 sorted values into a digest of 10 000 | 1.81 ms | 1.27 ms | |
-| `flush` of 499 values into a digest of 10 000 | 3.46 µs | 3.21 µs | |
-| `merge_digests` of 100 digests of 10 000 values | 184 µs | 137 µs | |
+| `merge_sorted`, 10 000 / 100 000 / 1 000 000 sorted values | 19.0 µs / 177 µs / 1.77 ms | 11.8 µs / 108 µs / 1.08 ms | 1.61 / 1.64 / 1.63 |
+| `merge_sorted` of 100 000 values, compression 50 / 100 / 500 | 179 / 177 / 183 µs | 108 / 108 / 112 µs | 1.65 / 1.64 / 1.63 |
+| `merge_sorted` of a small batch, 1 / 10 / 100 values | 33.9 / 55.1 / 297 ns | 33.4 / 50.1 / 231 ns | 1.01 / 1.10 / 1.29 |
+| `merge_unsorted`, 10 000 / 100 000 / 1 000 000 values | 92.3 µs / 1.08 ms / 13.9 ms | 83.9 µs / 1.01 ms / 13.0 ms | 1.10 / 1.07 / 1.06 |
+| one value at a time, `merge_unsorted(vec![v])`, 10 000 values | 2.64 ms | 2.10 ms | 1.26 |
+| one value at a time, `push` + `flush`, 10 000 values | 110 µs | 105 µs | 1.05 |
+| `flush`, 1 / 100 / 499 pending values | 250 / 841 / 3 720 ns | 206 / 758 / 3 530 ns | 1.21 / 1.11 / 1.05 |
+| `merge_digests`, 10 / 100 digests | 15.3 / 209 µs | 14.1 / 160 µs | 1.08 / 1.31 |
+| `estimate_quantile` p50 / p99 | 19.5 / 4.10 ns | 19.4 / 4.14 ns | 1.00 / 0.99 |
+| `estimate_quantile`, 100 quantiles, one call each | 1.29 µs | 1.31 µs | 0.98 |
+| `quantiles`, 100 quantiles / p50 / p99 | 766 / 35.9 / 18.1 ns | 770 / 39.4 / 19.8 ns | 0.99 / 0.91 / 0.91 |
+
+The comparison (`cd comparison && cargo run --release`), two alternating runs
+of each version under a load average of 5 to 9; 0.2.3 is measured in the same
+runs:
+
+| | 1.0.1 | now | 0.2.3 |
+| --- | ---: | ---: | ---: |
+| sorted batch | 545–619 M values/s | 974–1008 M values/s | 980–1076 M values/s |
+| merge of 100 | 200–229 µs | 154–156 µs | 185–229 µs |
+| query | 17.2–18.6 ns | 16.1–16.9 ns | 12.8–13.7 ns |
+
+In the first pair of runs, 0.2.3 ingested sorted values at 1076 and 1019
+million per second, and this repository at 1008. In the second pair, 0.2.3 ran
+at 980 and 998, and this repository at 974. The plain loop, which runs below
+12 values per bucket, is itself faster than 1.0.1's (the small batches
+above).
 
 **`estimate_quantile`.** Both versions visit 33.8 of the 100 centroids per
 query on average, and the scan alone takes about 13 ns. After the scan,
 0.2.3's interpolation adds almost nothing. 1.0's monotone interpolation adds a
 second weight fraction, two clamps and an overflow-safe interpolation, about
 15 more cycles of dependent work, and it was a call that the compiler did not
-inline. It is now always inlined:
+inline. It is now always inlined, which gains 1.1 to 1.7 ns per query in the
+comparison above. In the scratch harness, which runs all three versions in one
+binary on the same centroids, over the comparison's 1000 quantiles:
 
-| Mean time per quantile, 1000 quantiles | 1.0.1 | now | 0.2.3 |
+| Mean time per quantile | 1.0.1 | now | 0.2.3 |
 | --- | ---: | ---: | ---: |
-| sorted, as in section 3 | 15.8–16.4 ns | 14.4–15.0 ns | 12.4 ns |
-| shuffled | 18.6–19.1 ns | 15.5–16.4 ns | 17.3–17.6 ns |
+| sorted quantiles, as in the comparison | 15.8–16.4 ns | 14.4–15.0 ns | 12.4 ns |
+| shuffled quantiles | 18.6–19.1 ns | 15.5–16.4 ns | 17.3–17.6 ns |
+
+Criterion's query benchmarks repeat one quantile, or walk 100 quantiles that
+include 0 and 1, and show no difference. A `quantiles` call with a single
+quantile became 1.7 to 3.5 ns slower, through code layout rather than work;
+for one quantile, `estimate_quantile` is the cheaper call anyway.
 
 The rest of the gap on sorted quantiles is the longer interpolation that the
 model specifies. These variants were measured and not kept:

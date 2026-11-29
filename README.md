@@ -295,16 +295,19 @@ distributions.
 
 | Sketch | Ingestion | Query | Size | Max rank error | Lognormal p99.9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **tdigest 1.0.1**, one value at a time | 82 M/s | 18 ns | 1.6 kB | 2.3e-3 | 9.6% |
-| **tdigest 1.0.1**, one sorted batch | 615 M/s | 18 ns | 1.6 kB | 2.0e-4 | 5.4% |
+| **tdigest**, one value at a time | 80 M/s | 16 ns | 1.6 kB | 2.3e-3 | 9.6% |
+| **tdigest**, one sorted batch | 1008 M/s | 16 ns | 1.6 kB | 2.0e-4 | 5.4% |
 | tdigest 0.2.3, one value at a time | 4.3 M/s | 12 ns | — | 1.8e-3 | 2.2% |
 | datasketches 0.7.0 t-digest | 41 M/s | 45 ns | 2.5 kB | 1.1e-3 | 0.13% |
 | pdatastructs 0.7.0 t-digest | 39 M/s | 28 ns | 1.2 kB | 6.9e-4 | 4.8% |
 | sketches-ddsketch 0.4.2 | 177 M/s | 169 ns | 13 kB | 4.0e-1 | 0.10% |
 | datasketches 0.7.0 KLL | 38 M/s | 2.8 µs | 4.9 kB | 7.5e-3 | 9.9% |
 
-Ingesting in batches is both faster and more accurate than one value at a
-time. On skewed data the monotone interpolation of 1.0 costs tail accuracy
+The **tdigest** rows are this repository, which computes exactly what the 1.0.1
+release computes. It ingests a sorted batch 1.6 times as fast (the release:
+615 M/s) and answers a query about 1.5 ns sooner (the release: 18 ns); see the
+[changelog](CHANGELOG.md). Ingesting in batches is both faster and more
+accurate than one value at a time. On skewed data the monotone interpolation of 1.0 costs tail accuracy
 compared with 0.2.3. DDSketch bounds the relative value error instead of the
 rank error, and misplaces the plateau of repeated values in the adversarial
 input. [docs/benchmarks.md](docs/benchmarks.md) has the full tables, more
