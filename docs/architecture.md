@@ -112,10 +112,21 @@ This is why t-digests are especially accurate at the extremes.
 This is the primary method for building a digest from raw values. It implements a single-pass streaming merge:
 
 1. **Initialize** a new result digest. Compute new `count`, `min`, and `max`.
-2. **Set up two iterators**: one over the existing centroids, one over the incoming sorted values.
-3. **Merge in sorted order**: at each step, pick whichever iterator has the smaller value. This is a classic two-way merge (like merge sort's merge step).
-4. **Compress on the fly**: maintain a running weight. As long as the accumulated weight stays below the threshold from `k_to_q`, absorb the next value into the current centroid. When the threshold is exceeded, finalize the current centroid and start a new one.
-5. **Finalize**: sort the compressed centroids (they may be slightly out of order due to mean updates) and store them.
+2. **Merge in sorted order**: walk the existing centroids and the incoming sorted values together; an existing centroid goes first only if its mean is strictly smaller than the next value. This is a classic two-way merge (like merge sort's merge step).
+3. **Compress on the fly**: maintain a running weight. As long as the accumulated weight stays below the threshold from `k_to_q`, absorb the next value into the current centroid. When the threshold is exceeded, finalize the current centroid and start a new one. The sum of the new values is accumulated in the same pass.
+4. **Finalize**: sort the compressed centroids (they may be slightly out of order due to mean updates) and store them.
+
+Absorbing a value updates the centroid's mean with a multiplication and an
+addition that depend on the previous mean, so a bucket is a chain of dependent
+floating-point operations, and that chain limits the speed of the pass. Bucket
+limits, however, depend only on weights. Once the existing centroids are used
+up, every further value adds exactly one to the running weight, and while that
+weight is an exact integer the bucket boundaries can be computed in advance.
+A long run of values is then split at a bucket boundary near its middle into
+two lanes whose buckets are built side by side, so that two chains are in
+flight. Each bucket still absorbs the same values in the same order, so the
+result is the same bit for bit (see
+[benchmarks.md](benchmarks.md#5-where-101-lost-time-against-023)).
 
 ```text
                           ┌──────────────────────┐
@@ -225,7 +236,7 @@ requested quantiles. The final centroid sort is included in these bounds.
 
 | Operation | Time | Additional working storage |
 |-----------|------|----------------------------|
-| `merge_sorted` | `O(n + c log c)` | `O(c)` result, plus the supplied `O(n)` vector |
+| `merge_sorted` | `O(n + c log c)` | `O(c)` result, `O(m)` for the second lane of a long run, plus the supplied `O(n)` vector |
 | `merge_unsorted` | `O(n log n + c log c)` | As above; input sorting is in place |
 | `push` / `extend_values` | Amortized `O(log m)` per value | `O(m)` buffer and compression result |
 | `flush` | `O(m log m)` when the buffer is full | `O(m)` compression result; reuses the buffer |

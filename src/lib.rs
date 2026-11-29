@@ -138,6 +138,7 @@ impl Centroid {
     // branch yields the weighted mean (Lean: `Centroid.merge_mean`,
     // `Centroid.merge_moment`); the fallback to `interpolate` only catches
     // overflow of `combined` and rounding outside the two means.
+    #[inline(always)]
     fn merge(&mut self, mean: f64, weight: f64) {
         let new_weight = self.weight + weight;
         if self.mean == mean {
@@ -578,10 +579,11 @@ impl TDigest {
 
         let mut buffer = mem::take(&mut self.buffer);
         buffer.sort_unstable_by(f64::total_cmp);
-        let mut result = self.compress_sorted(&buffer, self.count, self.min, self.max, self.sum);
+        // `count` and `sum` already include the buffered values.
+        let (centroids, _) = self.compress_sorted(&buffer, self.count);
+        self.centroids = centroids;
         buffer.clear();
-        result.buffer = buffer;
-        *self = result;
+        self.buffer = buffer;
     }
 
     /// Merge unsorted values into a new digest, sorting them internally.
@@ -634,13 +636,17 @@ impl TDigest {
             (Some(maybe_min), Some(maybe_max))
         };
 
-        self.compress_sorted(
-            &sorted_values,
-            self.count() + sorted_values.len() as f64,
-            min,
+        let count = self.count() + sorted_values.len() as f64;
+        let (centroids, values_sum) = self.compress_sorted(&sorted_values, count);
+        TDigest {
+            centroids,
+            max_size: self.max_size,
+            sum: self.sum + values_sum,
+            count,
             max,
-            self.sum + sorted_values.iter().sum::<f64>(),
-        )
+            min,
+            buffer: Vec::new(),
+        }
     }
 
     // Merge the ascending `sorted_values`, as weight-one centroids, into the
@@ -650,79 +656,54 @@ impl TDigest {
     // run of the stream, so the pass conserves the total weight and the first
     // moment and keeps every mean within the input range (Lean:
     // `compress_conserves`, `compress_means`, `inv_compressSorted`).
-    fn compress_sorted(
-        &self,
-        sorted_values: &[f64],
-        count: f64,
-        min: Option<f64>,
-        max: Option<f64>,
-        sum: f64,
-    ) -> TDigest {
-        let mut result = TDigest::new_with_size(self.max_size());
-        result.count = count;
-        result.min = min;
-        result.max = max;
-
-        let capacity = self
-            .max_size
-            .min(self.centroids.len().saturating_add(sorted_values.len()));
+    //
+    // Returns the sorted centroids and `sorted_values.iter().sum()`, which is
+    // accumulated in the same pass, in the same order and from the same `-0.0`
+    // (Lean: `sumValues`), rather than in a separate one.
+    fn compress_sorted(&self, sorted_values: &[f64], count: f64) -> (Vec<Centroid>, f64) {
+        let max_size = self.max_size;
+        let capacity = max_size.min(self.centroids.len().saturating_add(sorted_values.len()));
         let mut compressed: Vec<Centroid> = Vec::with_capacity(capacity);
-
-        let mut k_limit: f64 = 1.0;
-        let mut q_limit_times_count: f64 = Self::weight_limit(k_limit, self.max_size, result.count);
-        k_limit += 1.0;
-
-        let mut iter_centroids = self.centroids.iter().peekable();
-        let mut iter_sorted_values = sorted_values.iter().peekable();
+        let mut values_sum = -0.0;
 
         // Two-way merge: an existing centroid goes first only if its mean is
-        // strictly smaller than the next value.
-        let mut curr: Centroid = if let Some(c) = iter_centroids.peek() {
-            let curr = **iter_sorted_values.peek().unwrap();
-            if c.mean() < curr {
-                *iter_centroids.next().unwrap()
-            } else {
-                Centroid::new(*iter_sorted_values.next().unwrap(), 1.0)
+        // strictly smaller than the next value. So each centroid comes after
+        // the values that precede the first value above its mean.
+        let first_value = sorted_values[0];
+        let (first, mut next_value, rest) = match self.centroids.split_first() {
+            Some((centroid, rest)) if centroid.mean < first_value => (*centroid, 0, rest),
+            _ => {
+                values_sum += first_value;
+                (Centroid::new(first_value, 1.0), 1, &self.centroids[..])
             }
-        } else {
-            Centroid::new(*iter_sorted_values.next().unwrap(), 1.0)
         };
-
-        let mut weight_so_far: f64 = curr.weight();
-
-        while iter_centroids.peek().is_some() || iter_sorted_values.peek().is_some() {
-            let next: Centroid = if let Some(c) = iter_centroids.peek() {
-                if iter_sorted_values.peek().is_none() || c.mean() < **iter_sorted_values.peek().unwrap() {
-                    *iter_centroids.next().unwrap()
-                } else {
-                    Centroid::new(*iter_sorted_values.next().unwrap(), 1.0)
+        let mut greedy = Greedy::new(first, max_size, count);
+        for centroid in rest {
+            while let Some(&value) = sorted_values.get(next_value) {
+                if centroid.mean < value {
+                    break;
                 }
-            } else {
-                Centroid::new(*iter_sorted_values.next().unwrap(), 1.0)
-            };
-
-            weight_so_far += next.weight();
-
-            if weight_so_far <= q_limit_times_count {
-                curr.merge(next.mean(), next.weight());
-            } else {
-                compressed.push(curr);
-                q_limit_times_count = Self::weight_limit(k_limit, self.max_size, result.count);
-                k_limit += 1.0;
-                curr = next;
+                values_sum += value;
+                greedy.push(Centroid::new(value, 1.0), &mut compressed, max_size, count);
+                next_value += 1;
             }
+            greedy.push(*centroid, &mut compressed, max_size, count);
         }
-
-        compressed.push(curr);
+        fold_values(
+            &mut greedy,
+            &sorted_values[next_value..],
+            &mut compressed,
+            &mut values_sum,
+            max_size,
+            count,
+        );
+        compressed.push(greedy.curr);
         // In exact arithmetic the means are already non-decreasing, so this
         // sort only orders equal means by weight (Lean: `compress_sorted`,
         // `sortCentroids_means`); in floating point it also repairs means that
         // rounding moved below their predecessor.
         compressed.sort();
-
-        result.centroids = compressed;
-        result.sum = sum;
-        result
+        (compressed, values_sum)
     }
 
     /// Merge several digests into one.
@@ -786,27 +767,12 @@ impl TDigest {
         let compressed_capacity = max_size.min(n_centroids);
         let mut compressed: Vec<Centroid> = Vec::with_capacity(compressed_capacity);
 
-        let mut k_limit: f64 = 1.0;
-        let mut q_limit_times_count: f64 = Self::weight_limit(k_limit, max_size, count);
-        k_limit += 1.0;
-
-        let mut iter_centroids = centroids.iter_mut();
-        let mut curr = iter_centroids.next().unwrap();
-        let mut weight_so_far: f64 = curr.weight();
-        for centroid in iter_centroids {
-            weight_so_far += centroid.weight();
-
-            if weight_so_far <= q_limit_times_count {
-                curr.merge(centroid.mean(), centroid.weight());
-            } else {
-                compressed.push(*curr);
-                q_limit_times_count = Self::weight_limit(k_limit, max_size, count);
-                k_limit += 1.0;
-                curr = centroid;
-            }
+        let mut greedy = Greedy::new(centroids[0], max_size, count);
+        for centroid in &centroids[1..] {
+            greedy.push(*centroid, &mut compressed, max_size, count);
         }
 
-        compressed.push(*curr);
+        compressed.push(greedy.curr);
         debug_assert!(compressed.len() <= compressed_capacity);
         compressed.sort();
 
@@ -951,7 +917,7 @@ impl TDigest {
             .collect()
     }
 
-    #[inline]
+    #[inline(always)]
     fn interpolate_quantile(&self, pos: usize, rank: f64, weight_before: f64) -> f64 {
         let centroid = &self.centroids[pos];
         let offset = (rank - weight_before) / centroid.weight() - 0.5;
@@ -1117,6 +1083,267 @@ impl TDigest {
             None
         }
     }
+}
+
+// The greedy pass of `compress_sorted` and `merge_digests` (Lean:
+// `compressFrom`): `curr` is the centroid being built, `weight_so_far` the
+// weight consumed so far, `limit` the current bucket limit, and `k_limit` the
+// index of the next limit.
+#[derive(Clone, Copy)]
+struct Greedy {
+    curr: Centroid,
+    weight_so_far: f64,
+    limit: f64,
+    k_limit: f64,
+}
+
+impl Greedy {
+    // Start the first bucket, whose limit is `weight_limit(1, …)`, with `first`.
+    fn new(first: Centroid, max_size: usize, count: f64) -> Self {
+        Greedy {
+            curr: first,
+            weight_so_far: first.weight,
+            limit: TDigest::weight_limit(1.0, max_size, count),
+            k_limit: 2.0,
+        }
+    }
+
+    // Absorb `next` if the running weight stays within the bucket limit;
+    // otherwise emit the bucket and start the next one with `next`.
+    #[inline(always)]
+    fn push(&mut self, next: Centroid, compressed: &mut Vec<Centroid>, max_size: usize, count: f64) {
+        self.weight_so_far += next.weight;
+        if self.weight_so_far <= self.limit {
+            self.curr.merge(next.mean, next.weight);
+        } else {
+            compressed.push(self.curr);
+            self.limit = TDigest::weight_limit(self.k_limit, max_size, count);
+            self.k_limit += 1.0;
+            self.curr = next;
+        }
+    }
+}
+
+// Integers up to 2^53 are exact in `f64`.
+const EXACT_INTEGERS: f64 = 9_007_199_254_740_992.0;
+
+// `fold_values` tries two lanes from this many values on, and from
+// `VALUES_PER_BUCKET` values per bucket of the digest on, and only if the
+// first lane gets at least `MIN_LANE` of them. Below, keeping track of two
+// lanes costs more than it saves (measured on an Apple M4 Pro for compression
+// sizes from 2 to 1000; see `docs/benchmarks.md`).
+const TWO_LANES_FROM: usize = 256;
+const VALUES_PER_BUCKET: usize = 12;
+const MIN_LANE: usize = 64;
+
+// How many further weight-one values a bucket absorbs when its running weight
+// is the exact integer `weight` and its limit is `limit`: value `j` (from 1)
+// is absorbed if `weight + j <= limit`, that is `j <= floor(limit) - weight`.
+#[inline]
+fn absorbable(limit: f64, weight: u64, available: usize) -> usize {
+    // The cast rounds toward zero and saturates: NaN and negative limits give
+    // 0, an infinite limit `u64::MAX`.
+    (limit as u64).saturating_sub(weight).min(available as u64) as usize
+}
+
+// Weight-one values that continue a greedy pass whose running weight is an
+// exact integer. Every value then adds exactly one to the running weight, so
+// how many values each bucket absorbs is known in advance and the loop that
+// merges them tests nothing but its end.
+struct Lane<'a> {
+    // The values not yet taken.
+    values: &'a [f64],
+    // The open bucket.
+    curr: Centroid,
+    // How many of `values` the open bucket still absorbs.
+    remaining: usize,
+    // The running weight after the last value taken.
+    weight: u64,
+    limit: f64,
+    k_limit: f64,
+}
+
+impl<'a> Lane<'a> {
+    fn new(greedy: &Greedy, values: &'a [f64]) -> Self {
+        let weight = greedy.weight_so_far as u64;
+        Lane {
+            values,
+            curr: greedy.curr,
+            remaining: absorbable(greedy.limit, weight, values.len()),
+            weight,
+            limit: greedy.limit,
+            k_limit: greedy.k_limit,
+        }
+    }
+
+    // Record that the open bucket absorbed the next `steps` values.
+    #[inline(always)]
+    fn advance(&mut self, steps: usize) {
+        self.values = &self.values[steps..];
+        self.remaining -= steps;
+        self.weight += steps as u64;
+    }
+
+    // Emit the open bucket and start the next one with the next value, as
+    // `Greedy::push` does when a value exceeds the limit.
+    fn next_bucket(&mut self, compressed: &mut Vec<Centroid>, max_size: usize, count: f64) {
+        compressed.push(self.curr);
+        self.limit = TDigest::weight_limit(self.k_limit, max_size, count);
+        self.k_limit += 1.0;
+        self.curr = Centroid::new(self.values[0], 1.0);
+        self.values = &self.values[1..];
+        self.weight += 1;
+        self.remaining = absorbable(self.limit, self.weight, self.values.len());
+    }
+
+    // Fold the rest of this lane. Alongside, the running sum advances through
+    // `all[*summed..]` by one value per value absorbed; it never overtakes
+    // the values taken, so the slice is in bounds.
+    fn finish(
+        &mut self,
+        compressed: &mut Vec<Centroid>,
+        all: &[f64],
+        summed: &mut usize,
+        sum: &mut f64,
+        max_size: usize,
+        count: f64,
+    ) {
+        loop {
+            let steps = self.remaining;
+            let to_sum = &all[*summed..*summed + steps];
+            for (&value, &summand) in self.values[..steps].iter().zip(to_sum) {
+                self.curr.merge(value, 1.0);
+                *sum += summand;
+            }
+            *summed += steps;
+            self.advance(steps);
+            if self.values.is_empty() {
+                return;
+            }
+            self.next_bucket(compressed, max_size, count);
+        }
+    }
+
+    fn into_greedy(self) -> Greedy {
+        Greedy {
+            curr: self.curr,
+            weight_so_far: self.weight as f64,
+            limit: self.limit,
+            k_limit: self.k_limit,
+        }
+    }
+}
+
+// Feed the weight-one `values`, which follow everything `greedy` consumed, to
+// the greedy pass and add them to `sum` in order: with the same result, bit
+// for bit, as `greedy.push` on one value after the other and `*sum += value`.
+//
+// Merging a value into a centroid is a multiplication and an addition that
+// depend on the previous mean, so one bucket is a chain of dependent floating-
+// point operations. Bucket limits depend only on weights, not on means. When
+// the running weight is an exact integer, the bucket boundaries can therefore
+// be computed up front, and the values are split at a boundary near the middle
+// into two lanes whose buckets are built side by side, which keeps two such
+// chains in flight. The sum, a third chain, follows the values in order.
+//
+// Not inlined: inside `compress_sorted` the loops run short of registers and
+// rematerialize constants on every iteration.
+#[inline(never)]
+fn fold_values(
+    greedy: &mut Greedy,
+    values: &[f64],
+    compressed: &mut Vec<Centroid>,
+    sum: &mut f64,
+    max_size: usize,
+    count: f64,
+) {
+    let (split, weight, limit, k_limit) = match split_point(greedy, values.len(), max_size, count) {
+        Some(split) => split,
+        None => {
+            for &value in values {
+                *sum += value;
+                greedy.push(Centroid::new(value, 1.0), compressed, max_size, count);
+            }
+            return;
+        }
+    };
+    let mut first = Lane::new(greedy, &values[..split]);
+    let rest = &values[split + 1..];
+    let mut second = Lane {
+        values: rest,
+        curr: Centroid::new(values[split], 1.0),
+        remaining: absorbable(limit, weight, rest.len()),
+        weight,
+        limit,
+        k_limit,
+    };
+    let mut second_compressed: Vec<Centroid> = Vec::with_capacity(max_size);
+    // How many of `values` have been added to `sum`; never more than the two
+    // lanes have taken.
+    let mut summed = 0;
+    loop {
+        let steps = first.remaining.min(second.remaining);
+        let pairs = values[summed..summed + 2 * steps].chunks_exact(2);
+        for ((&a, &b), pair) in first.values[..steps].iter().zip(&second.values[..steps]).zip(pairs) {
+            first.curr.merge(a, 1.0);
+            second.curr.merge(b, 1.0);
+            *sum += pair[0];
+            *sum += pair[1];
+        }
+        summed += 2 * steps;
+        first.advance(steps);
+        second.advance(steps);
+        if first.remaining == 0 {
+            if first.values.is_empty() {
+                break;
+            }
+            first.next_bucket(compressed, max_size, count);
+        }
+        if second.remaining == 0 {
+            if second.values.is_empty() {
+                break;
+            }
+            second.next_bucket(&mut second_compressed, max_size, count);
+        }
+    }
+    // At most one lane has values left.
+    first.finish(compressed, values, &mut summed, sum, max_size, count);
+    second.finish(&mut second_compressed, values, &mut summed, sum, max_size, count);
+    // The values that started buckets have not been summed yet.
+    for &value in &values[summed..] {
+        *sum += value;
+    }
+    // The first lane's last bucket ends where the second lane starts.
+    compressed.push(first.curr);
+    compressed.extend_from_slice(&second_compressed);
+    *greedy = second.into_greedy();
+}
+
+// Where `fold_values` splits `n` weight-one values that continue `greedy`: the
+// last bucket boundary at or before the middle, as the index of the value that
+// starts a bucket there and that bucket's running weight, limit and next limit
+// index. `None` if the running weight is not an exact integer, and where two
+// lanes do not pay: for few values, or few values per bucket.
+fn split_point(greedy: &Greedy, n: usize, max_size: usize, count: f64) -> Option<(usize, u64, f64, f64)> {
+    let weight = greedy.weight_so_far;
+    // Strictly below 2^53, so that every running weight is exact.
+    let exact = weight >= 1.0 && weight + (n as f64) < EXACT_INTEGERS && weight == (weight as u64) as f64;
+    if !exact || n < TWO_LANES_FROM || n / VALUES_PER_BUCKET < max_size {
+        return None;
+    }
+    let weight = weight as u64;
+    let middle = (n - 1) / 2;
+    let mut start = absorbable(greedy.limit, weight, n);
+    let mut k_limit = greedy.k_limit;
+    let mut split = None;
+    while start <= middle {
+        let running = weight + start as u64 + 1;
+        let limit = TDigest::weight_limit(k_limit, max_size, count);
+        k_limit += 1.0;
+        split = Some((start, running, limit, k_limit));
+        start += 1 + absorbable(limit, running, n - start - 1);
+    }
+    split.filter(|&(start, ..)| start >= MIN_LANE)
 }
 
 #[cfg(test)]
@@ -1550,6 +1777,124 @@ mod tests {
             .collect();
         assert!(estimates.iter().all(|estimate| estimate.is_finite()));
         assert!(estimates.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    // The greedy pass as 1.0.1 ran it, one element of the merged stream at a
+    // time, with the sum in a separate pass: the reference for the schedule of
+    // `compress_sorted` and `fold_values`.
+    fn compress_reference(digest: &TDigest, values: &[f64], count: f64) -> (Vec<Centroid>, f64) {
+        let (centroids, max_size) = (&digest.centroids, digest.max_size);
+        let mut stream = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < centroids.len() || j < values.len() {
+            if i < centroids.len() && (j == values.len() || centroids[i].mean < values[j]) {
+                stream.push(centroids[i]);
+                i += 1;
+            } else {
+                stream.push(Centroid::new(values[j], 1.0));
+                j += 1;
+            }
+        }
+        let mut compressed = Vec::new();
+        let mut curr = stream[0];
+        let mut weight_so_far = curr.weight;
+        let mut limit = TDigest::weight_limit(1.0, max_size, count);
+        let mut k_limit = 2.0;
+        for next in &stream[1..] {
+            weight_so_far += next.weight;
+            if weight_so_far <= limit {
+                curr.merge(next.mean, next.weight);
+            } else {
+                compressed.push(curr);
+                limit = TDigest::weight_limit(k_limit, max_size, count);
+                k_limit += 1.0;
+                curr = *next;
+            }
+        }
+        compressed.push(curr);
+        compressed.sort();
+        (compressed, values.iter().fold(-0.0, |sum, value| sum + value))
+    }
+
+    fn bits(centroids: &[Centroid]) -> Vec<(u64, u64)> {
+        centroids
+            .iter()
+            .map(|c| (c.mean.to_bits(), c.weight.to_bits()))
+            .collect()
+    }
+
+    #[test]
+    fn test_compress_sorted_matches_one_element_at_a_time() {
+        use rand::rngs::StdRng;
+        use rand::{Rng, SeedableRng};
+
+        let mut rng = StdRng::seed_from_u64(0x7d16);
+        let mut two_lane_runs = 0;
+        for case in 0..400 {
+            let max_size = [1, 2, 3, 10, 100, 500][case % 6];
+            let extreme = [f64::MAX, -f64::MAX, 1e308, -1e307, 0.0, 1.0, -1.0, 1e-308];
+            let sample = |rng: &mut StdRng, n: usize| -> Vec<f64> {
+                (0..n)
+                    .map(|_| match case % 4 {
+                        0 => rng.gen_range(-1e6..1e6),
+                        1 => f64::from(rng.gen_range(0..4)),
+                        2 => extreme[rng.gen_range(0..extreme.len())],
+                        _ => 1.0 + (rng.gen::<f64>() - 0.5) * 1e-9,
+                    })
+                    .collect()
+            };
+            let base = match (case / 6) % 4 {
+                0 => TDigest::new_with_size(max_size),
+                1 => {
+                    let n = rng.gen_range(1..20_000);
+                    TDigest::new_with_size(max_size).merge_unsorted(sample(&mut rng, n))
+                }
+                2 => {
+                    // Fractional weights: the running weight is no integer.
+                    let n = rng.gen_range(1..300);
+                    let centroids: Vec<Centroid> = sample(&mut rng, n)
+                        .into_iter()
+                        .map(|mean| Centroid::new(mean, rng.gen::<f64>() * 10.0 + 1e-3))
+                        .collect();
+                    let count = centroids.iter().map(|c| c.weight).sum();
+                    TDigest::new(centroids, 0.0, count, Some(f64::MAX), Some(-f64::MAX), max_size)
+                }
+                _ => {
+                    // A running weight close to 2^53, where adding one rounds.
+                    let weight = EXACT_INTEGERS - 1_000.0;
+                    TDigest::new(
+                        vec![Centroid::new(-2e6, weight)],
+                        0.0,
+                        weight,
+                        Some(-2e6),
+                        Some(-2e6),
+                        max_size,
+                    )
+                }
+            };
+            let n = [1, 2, 3, 100, TWO_LANES_FROM - 1, TWO_LANES_FROM, 3_000, 40_000][rng.gen_range(0..8)];
+            let mut values = sample(&mut rng, n);
+            // `compress_sorted` is exact on any order; only the contract wants
+            // ascending values.
+            if case % 5 != 0 {
+                values.sort_by(f64::total_cmp);
+            }
+            let count = base.count + values.len() as f64;
+            let (expected, expected_sum) = compress_reference(&base, &values, count);
+            let (actual, actual_sum) = base.compress_sorted(&values, count);
+            assert_eq!(
+                bits(&actual),
+                bits(&expected),
+                "case {case}: max_size {max_size}, n {n}"
+            );
+            assert_eq!(actual_sum.to_bits(), expected_sum.to_bits(), "case {case}");
+
+            if base.centroids.is_empty() && n >= TWO_LANES_FROM && max_size >= 10 {
+                let greedy = Greedy::new(Centroid::new(values[0], 1.0), max_size, count);
+                two_lane_runs += usize::from(split_point(&greedy, n - 1, max_size, count).is_some());
+            }
+        }
+        assert!(two_lane_runs > 10, "only {two_lane_runs} runs took two lanes");
     }
 
     #[cfg(feature = "serde")]

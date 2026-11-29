@@ -23,6 +23,13 @@ Deliberate differences from the Rust code, none of which changes a result:
 * Rust panics (zero `max_size`, `unwrap` on `None`, out-of-range index, `clamp` with
   `min > max`) only on states that violate the invariants; the model returns a default value
   there instead. The theorems show these situations cannot arise from valid states.
+* `compress_sorted` evaluates the same operations in another order. It accumulates `sumValues`
+  inside its pass instead of in a separate one, and it folds long runs of weight-one values two
+  buckets at a time: bucket limits depend only on weights, so while the running weight is an
+  exact integer the boundaries follow from integer arithmetic, and two buckets' chains of
+  `Centroid.merge` can run side by side. Each bucket still merges the same elements in the same
+  order, and the sum adds the values in order from `-0.0`, so every result is the same, bit for
+  bit; the differential test checks it.
 -/
 
 namespace TDigest
@@ -62,7 +69,8 @@ def fmax (a b : α) : α := if a < b then b else a
 /-- `f64::clamp(self, lo, hi)`. Rust panics unless `lo <= hi`. -/
 def clamp (x lo hi : α) : α := if x < lo then lo else if hi < x then hi else x
 
-/-- `values.iter().sum::<f64>()`, which folds from `-0.0`. -/
+/-- `values.iter().sum::<f64>()`, which folds from `-0.0`; `compress_sorted` accumulates it in this
+order inside its pass. -/
 def sumValues (values : List α) : α := values.foldl (· + ·) F64Ops.negZero
 
 namespace Centroid

@@ -15,7 +15,7 @@ where it mattered, the measured outcome ("Execution result"). The
 | 2 | [mutable-api.md](mutable-api.md) — buffered mutable ingestion API | Done in 1.0.0 |
 | 3 | [correctness.md](correctness.md) — NaN policy, `estimate_rank`, edge cases | Done in 1.0.0 and 1.0.1 |
 | 4 | [testing.md](testing.md) — property tests, fuzzing, tighter assertions | Done in 1.0.0 and 1.0.1 |
-| 5 | [performance.md](performance.md) — micro-optimizations | Done in 1.0.0 and 1.0.1 |
+| 5 | [performance.md](performance.md) — micro-optimizations | Done in 1.0.0 and 1.0.1; item 7 after 1.0.1 (unreleased) |
 | 6 | [packaging.md](packaging.md) — feature rename, no_std, docs, CI | Done in 1.0.0 |
 
 Since then the algorithm has been verified in Lean 4 and compared with other
@@ -48,9 +48,14 @@ In order of expected value; none has a plan yet.
   mismatch across `q = 0.5` ([verification.md](../verification.md#6-exact-arithmetic-and-floating-point)).
   Interpolating each segment with one formula clamped to its end values, from
   one scan direction, removes both.
-- **`merge_sorted` and scalar-query throughput.** Both are slower than in 0.2.3
-  (615 against 1126 M values/s, 17.8 against 12.4 ns). Profile before changing
-  anything.
+- **Scalar-query latency.** Performance item 7 made `merge_sorted` as fast as
+  in 0.2.3 again, but a single `estimate_quantile` on sorted quantiles is still
+  about 2 ns slower: after the scan, 1.0's monotone interpolation is a longer
+  chain of dependent operations. For digests with integer weights, the scan
+  itself could add four weights per dependent addition, exactly. In a prototype
+  that cut 2–3 ns of latency, but it brought nothing on sorted-quantile
+  throughput
+  ([benchmarks.md](../benchmarks.md#5-where-101-lost-time-against-023)).
 - **Streaming accuracy.** `push` is 4–15 times less accurate than one batch,
   most likely because every flush recompresses the existing centroids; a
   larger or adaptive buffer would trade memory for accuracy.

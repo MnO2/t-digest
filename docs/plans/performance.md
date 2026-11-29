@@ -77,6 +77,37 @@ many quantiles (the common monitoring case: p50/p90/p99/p999):
 - Benchmark: 100 quantile queries via loop vs. `quantiles` on a 100-centroid
   digest.
 
+### 7. The regressions of 1.0.1 against 0.2.3 (after 1.0.1)
+
+The comparison in `comparison/` showed `merge_sorted` of sorted data at 615
+against 1126 M values/s, and a single `estimate_quantile` at 17.8 against
+12.4 ns. Profile before changing anything. Results must stay bit for bit the
+same, because `tests/lean_differential.rs` compares the crate with the Lean
+model bit for bit.
+
+**Execution result:** the profile is in
+[benchmarks.md](../benchmarks.md#5-where-101-lost-time-against-023).
+
+- `merge_sorted`: the causes were the separate pass for the sum (29% of the
+  time) and the chain of dependent operations of the overflow-safe mean update,
+  five cycles per value. The division in every merge, suspected beforehand, is
+  off that chain and costs nothing measurable. The sum is now accumulated in
+  the compression pass, the two-way merge no longer goes through `Peekable`,
+  and long runs of values are folded two buckets at a time. That is
+  instruction-level parallelism within one thread, so it needs no SIMD,
+  `unsafe` or threads. Results are unchanged, and `merge_sorted` is as fast as
+  0.2.3 again; `merge_digests` shares the loop and got faster too.
+- `estimate_quantile`: the scan is the same as in 0.2.3. The extra time is the
+  latency of 1.0's monotone interpolation, plus a call that was not inlined.
+  Inlining it is the only change kept. Measured and dropped:
+  - a branch-free choice of the neighbour: slower on quantiles in random order;
+  - a clamp with independent comparisons: no difference;
+  - an interval form of the range test in `Centroid::merge`: 5% on the two-lane
+    loop, but the code would no longer follow the model statement by statement;
+  - a scan that adds four integer weights per dependent addition: 2–3 ns less
+    latency, but no gain on the sorted-quantile throughput the comparison
+    measures.
+
 ## Non-goals
 
 - Algorithmic changes (scale functions, interpolation) — see `correctness.md`

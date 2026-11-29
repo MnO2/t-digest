@@ -14,6 +14,7 @@ Contents:
 2. [Accuracy of this crate](#2-accuracy-of-this-crate)
 3. [Comparison with other Rust quantile sketches](#3-comparison-with-other-rust-quantile-sketches)
 4. [What the numbers say](#4-what-the-numbers-say)
+5. [Where 1.0.1 lost time against 0.2.3](#5-where-101-lost-time-against-023)
 
 ## 1. Throughput of this crate
 
@@ -237,13 +238,74 @@ time together with centroids that already summarize everything before, so the
 same centroids are recompressed over and over. Merging 100 independently built
 digests lies in between. Larger batches give better digests.
 
-**Two regressions against 0.2.3.** `merge_sorted` ingests 615 against 1126
-million values per second, and a single `estimate_quantile` takes 17.8
-against 12.4 ns. The likely causes, not profiled, are the separate pass over
-the input for its sum, the division in every centroid update of 1.0's
-overflow-safe `Centroid::merge`, and the extra branches of the monotone
-interpolation.
+**Two regressions against 0.2.3, now fixed.** In 1.0.1, `merge_sorted` ingested
+615 against 1126 million values per second, and a single `estimate_quantile`
+took 17.8 against 12.4 ns. Section 5 has the profile. After the changes,
+`merge_sorted` is as fast as 0.2.3, and a query is about 1.5 ns faster than in
+1.0.1; the speed rows above were measured on 1.0.1 and have not been rerun yet.
 
 **Elsewhere.** Merging CKMS sketches from the `quantiles` crate with `+=`
 yields a rank error of 0.16 on every input; merging the chunks of
 `0..100 000` gives a median of 39 029. This looks like a bug in that crate.
+
+## 5. Where 1.0.1 lost time against 0.2.3
+
+Measured with a scratch harness that linked 1.0.1, 0.2.3 and this repository
+into one binary and ran them alternately on the same data (one million uniform
+values, compression 100) and, for queries, on the same centroids. The harness
+also timed variants of the hot loops and read their disassembly. On this
+machine, a chain of single instructions gives these latencies: `fadd` 2
+cycles, `fmul` 3, `fdiv` 10, with about one independent `fdiv` per cycle. All
+changes keep every result bit for bit, which the differential test against the
+Lean model checks.
+
+**`merge_sorted`.** Of 1.62 ms for one million sorted values:
+
+* 0.47 ms (29%) went to `sorted_values.iter().sum()`, a separate pass and a
+  chain of dependent additions.
+* The rest was the compression pass. Every value updates the open centroid with
+  the overflow-safe mean `m (1 − f) + x f`, a multiplication and an addition
+  that depend on the previous mean: five cycles per value, and the loop ran at
+  that bound. 0.2.3 only added each value to a running sum, a two-cycle chain.
+* The division in every merge, suspected beforehand, is computed from weights
+  alone, off that chain, and pipelines: a copy of the loop without it was not
+  faster. The extra branches of the merge are predictable.
+
+The sum is now accumulated in the compression pass, in the same order and
+from the same `-0.0`. The values before each existing centroid are walked
+directly instead of through `Peekable` iterators. Values after the last
+existing centroid are folded two buckets at a time: while the running weight
+is an exact integer, every value adds exactly one, so bucket boundaries follow
+from integer arithmetic. The run is split at a boundary near its middle into
+two lanes that are built side by side, and the sum follows the values in
+order. Two lanes pay from about 12 values per bucket on; this was measured for
+compression sizes 2 to 1000, and below that the plain loop is used.
+
+| Workload, best of 15 to 3000 runs | 1.0.1 | now | 0.2.3 |
+| --- | ---: | ---: | ---: |
+| 1 000 000 sorted values into an empty digest | 1.59–1.82 ms | 0.89 ms | 0.89 ms |
+| 8 192 sorted values, compression 100 / 500 | 13.7 / 15.5 µs | 7.5 / 8.8 µs | 7.8 / 9.7 µs |
+| 128 sorted values, compression 100 | 0.25 µs | 0.17 µs | 0.21 µs |
+| 1 000 000 sorted values into a digest of 10 000 | 1.81 ms | 1.27 ms | |
+| `flush` of 499 values into a digest of 10 000 | 3.46 µs | 3.21 µs | |
+| `merge_digests` of 100 digests of 10 000 values | 184 µs | 137 µs | |
+
+**`estimate_quantile`.** Both versions visit 33.8 of the 100 centroids per
+query on average, and the scan alone takes about 13 ns. After the scan,
+0.2.3's interpolation adds almost nothing. 1.0's monotone interpolation adds a
+second weight fraction, two clamps and an overflow-safe interpolation, about
+15 more cycles of dependent work, and it was a call that the compiler did not
+inline. It is now always inlined:
+
+| Mean time per quantile, 1000 quantiles | 1.0.1 | now | 0.2.3 |
+| --- | ---: | ---: | ---: |
+| sorted, as in section 3 | 15.8–16.4 ns | 14.4–15.0 ns | 12.4 ns |
+| shuffled | 18.6–19.1 ns | 15.5–16.4 ns | 17.3–17.6 ns |
+
+The rest of the gap on sorted quantiles is the longer interpolation that the
+model specifies. These variants were measured and not kept:
+
+* choosing the neighbour without a branch: slower on shuffled quantiles;
+* a clamp built from independent comparisons: no difference;
+* a scan that adds four integer weights per dependent addition: 2–3 ns less
+  latency, but no gain on sorted quantiles.

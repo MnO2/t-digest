@@ -58,6 +58,16 @@ overflow and rounding: `Centroid::merge`'s fallback to `interpolate`, the
 sign test in `interpolate`, the halving in `fraction_between`, and the
 `is_finite` test in `mean`.
 
+One function evaluates the same operations in a different order.
+`compress_sorted` accumulates the sum of the new values inside its pass,
+rather than in a separate pass as `merge_sorted` did before, and it folds
+long runs of values two buckets at a time. Bucket limits depend only on weights,
+so while the running weight is an exact integer the boundaries follow from
+integer arithmetic, and two buckets can be built side by side. Every bucket
+still merges the same elements in the same order, so the results are the
+same bit for bit. The header of `Model.lean` lists this with the other
+deliberate differences, and the differential test (section 7) checks it.
+
 ### One model, two number types
 
 The model is generic in its number type `α`. Arithmetic and comparisons come
@@ -78,8 +88,9 @@ transcription.
 | --- | --- |
 | `Centroid`, `Centroid.merge`, `Centroid.add` | `Centroid`, `Centroid::merge`, `Centroid::add` |
 | `interpolate`, `fractionBetween`, `fmin`, `fmax`, `clamp` | `interpolate`, `fraction_between`, `f64::min`, `f64::max`, `f64::clamp` |
-| `kToQ`, `weightLimit`, `withinLimit` | `k_to_q`, `weight_limit`, `weight_so_far <= q_limit_times_count` |
-| `compress`, `compressFrom` | the greedy loop shared by `compress_sorted` and `merge_digests` |
+| `kToQ`, `weightLimit`, `withinLimit` | `k_to_q`, `weight_limit`, `weight_so_far <= limit` in `Greedy::push` |
+| `compress`, `compressFrom` | `Greedy`, the greedy pass shared by `compress_sorted` and `merge_digests`, and its two-lane form `fold_values` |
+| `sumValues` | the sum of the new values, accumulated inside `compress_sorted` |
 | `sortCentroids`, `sortValues` | `centroids.sort()`, `values.sort_unstable_by(f64::total_cmp)` |
 | `Digest`, `Digest.empty`, `Digest.new` | `TDigest`, `new_with_size`, `new` |
 | `mergeSorted`, `mergeUnsorted`, `compressSorted` | `merge_sorted`, `merge_unsorted`, `compress_sorted` |
@@ -380,6 +391,7 @@ A change to the algorithm in `src/lib.rs` has to be made in
 `lean/TDigest/Model.lean` as well, followed by whatever proofs break.
 `./scripts/verify.sh` then fails until the two agree bit for bit and the
 proofs go through again. Changes that do not affect results — allocation,
-capacity reservations, `debug_assert!`s, documentation — need no change to the
-model. When in doubt, change the Rust code alone and run the differential
-test: if it still passes, the model did not need to change.
+capacity reservations, `debug_assert!`s, the order in which independent
+operations are evaluated, documentation — need no change to the model. When in
+doubt, change the Rust code alone and run the differential test: if it still
+passes, the model did not need to change.
