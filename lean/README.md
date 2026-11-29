@@ -36,18 +36,18 @@ The theorems in `Size.lean` hold for every number type, `Float` included.
 | File | Contents |
 | --- | --- |
 | `TDigest/Scalar.lean` | `F64Ops` (`is_finite`, `is_nan`, `is_sign_negative`, `total_cmp`, `-0.0`); the `Float` instance with `total_cmp` on bit patterns, and the `Rat` instance. |
-| `TDigest/Model.lean` | Executable model: `Centroid` (`merge`, `add`), `interpolate`, `fractionBetween`, `kToQ`, `weightLimit`, `compress`, `Digest` with `empty`, `new`, `mergeSorted`, `mergeUnsorted`, `push`, `flush`, `extendValues`, `mergeDigests`, and the queries `estimateQuantile`, `quantiles`, `estimateRank`, `trimmedMean`, `mean`. Mirrors `src/lib.rs` statement by statement. |
+| `TDigest/Model.lean` | Executable model: `Centroid` (`merge`, `add`), `interpolate`, `fractionBetween`, `kToQ`, `weightLimit`, `compress`, `Digest` with `empty`, `new`, `mergeSorted`, `mergeUnsorted`, `push`, `flush`, `extendValues`, `mergeDigests`, and the queries: `estimateQuantile` with `scanRight`, `boundary` (and `knot`, `secant`, `knotSlope`), `profile`, `interpolateQuantile`, `clampTo`; `quantiles` with `rightStarts` and `partitionPoint`; `estimateRank`, `trimmedMean`, `mean`. Mirrors `src/lib.rs` statement by statement. |
 | `TDigest/Arith.lean` | The overflow and rounding guards compute the textbook formula in exact arithmetic: `interpolate_eq`, `fractionBetween_eq`, `merge_weight`, `merge_mean`, `merge_moment`, `merge_mean_mem`, `add_spec`, `sumValues_eq`. |
 | `TDigest/Scale.lean` | `kToQ_zero`, `kToQ_self`, `kToQ_half`, `kToQ_symm`, `kToQ_mono`, `kToQ_mem`, `weightLimit_mono`. |
 | `TDigest/Size.lean` | Generic in the number type: `compress_length_le` (at most `max_size` centroids), `Bounded` and its preservation by every operation (`bounded_push` keeps the buffer below its flush threshold). |
 | `TDigest/Compress.lean` | `compress_conserves` (weights, first moment), `compress_means`, `compress_sorted`, `sortCentroids_means` (the final sort only reorders equal means). |
 | `TDigest/Ingest.lean` | `Summarizes`, `Extrema`, `Inv`, `BufInv`, `Represents`; `inv_empty`, `inv_new`, `inv_mergeSorted`, `inv_mergeUnsorted`, `bufInv_push`, `inv_flush`, `bufInv_extendValues`, `inv_mergeDigests`. |
-| `TDigest/Knots.lean` | `before` (prefix weights), `scanLeft_spec`, `scanRight_spec`, `scan_spec` (both loops of `estimate_quantile` find the same centroid). |
-| `TDigest/Quantile.lean` | `estimateQuantile_spec` (piecewise-linear interpolation through the knots), `estimateQuantile_mono`, `estimateQuantile_mem`, `estimateQuantile_of_nonpos`, `estimateQuantile_of_one_le`, `estimateQuantile_eq_none_iff`, `quantiles_eq_map`. |
+| `TDigest/Knots.lean` | `before` (prefix weights), `scanRight_spec`, `scan_spec` (the loop of `estimate_quantile` finds the centroid whose rank interval contains the rank, and the weight before it). |
+| `TDigest/Quantile.lean` | `profile_mono` (every profile is non-decreasing), `boundary_mem`, `boundary_mono`, `boundary_range` (boundary values run from `min` to `max` without decreasing), `interpolateQuantile_mono`, `interpolateQuantile_mem`, `estimateQuantile_spec` (the estimate interpolates within the centroid that contains the rank), `estimateQuantile_mono`, `estimateQuantile_mem`, `estimateQuantile_of_nonpos`, `estimateQuantile_of_one_le`, `estimateQuantile_eq_none_iff`, `quantiles_eq_map`. |
 | `TDigest/Rank.lean` | `estimateRank_mem`, `estimateRank_mono`, `estimateRank_of_lt_min`, `estimateRank_of_max_le`, `estimateRank_eq_none_iff`. |
 | `TDigest/Mean.lean` | `BufInv.mean_eq`, `trimmedMean_mem`, `trimmedMean_full`. |
 | `TDigest/Reach.lean` | `Reachable` (any sequence of public operations), `Reachable.bufInv`, `Reachable.inv`, `Reachable.bounded`, `Reachable.stats`, `Reachable.mean`, `Reachable.conserves`, `reachable_*` query theorems. |
-| `TDigest/Audit.lean` | Build-time check that the 71 headline theorems use only `propext`, `Classical.choice` and `Quot.sound`. |
+| `TDigest/Audit.lean` | Build-time check that the 78 headline theorems use only `propext`, `Classical.choice` and `Quot.sound`. |
 | `Main.lean` | `tdigest-model`: replays an operation trace through the model at `Float`. |
 
 ## Trace format of `tdigest-model`

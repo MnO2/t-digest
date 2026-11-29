@@ -329,7 +329,7 @@ impl Scenario {
         self.output(line);
     }
 
-    fn quantile_args(&mut self) -> Vec<f64> {
+    fn quantile_args(&mut self, slot: usize) -> Vec<f64> {
         let mut qs = vec![
             0.0,
             1e-9,
@@ -352,6 +352,23 @@ impl Scenario {
         }
         qs.push(self.rng.unit() * 2.0 - 0.5);
         qs.push(self.rng.pick(&[f64::NEG_INFINITY, -1.0, 1.5, f64::INFINITY]));
+        // The start and the centre of the rank intervals of the three outermost centroids at
+        // either end, and the next larger quantile: where the interpolation passes from one
+        // centroid to the next, or through a single sample.
+        let digest = &self.digests[slot];
+        let (count, len) = (digest.count(), digest.centroids().len());
+        let mut start = count;
+        for (k, centroid) in digest.centroids().iter().enumerate().rev() {
+            start -= centroid.weight();
+            if k < 3 || k + 3 >= len {
+                for rank in [start, start + centroid.weight() / 2.0] {
+                    let q = rank / count;
+                    if q > 0.0 && q < 1.0 {
+                        qs.extend([q, f64::from_bits(q.to_bits() + 1)]);
+                    }
+                }
+            }
+        }
         qs
     }
 
@@ -368,7 +385,7 @@ impl Scenario {
         }
         self.output(line);
 
-        let qs = self.quantile_args();
+        let qs = self.quantile_args(slot);
         for &q in &qs {
             self.op(format!("q {slot} {}", hex(q)));
             let line = format!("q {}", hex_opt(self.digests[slot].estimate_quantile(q)));
