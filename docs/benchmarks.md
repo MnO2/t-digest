@@ -8,9 +8,9 @@ reproduced on yours; the commands are given with each table.
   measurements of sections 1 and 3, and 3 to 9 for section 5).
 * **Toolchain:** rustc 1.97.0, `--release`.
 * **Everything is single-threaded.**
-* **Versions.** "Unreleased" is this repository: the faster ingestion and the
-  new quantile interpolation of the [changelog](../CHANGELOG.md)'s Unreleased
-  section. "1.0.1" is the release before both. Sections 1 and 3 measure the two
+* **Versions.** "1.1.0" is this release: the faster ingestion and the new
+  quantile interpolation of the [changelog](../CHANGELOG.md). "1.0.1" is the
+  release before both. Sections 1 and 3 measure the two
   one after the other in one session; section 5 is the earlier analysis of the
   ingestion change.
 
@@ -32,9 +32,9 @@ cargo bench
 Values are uniform in `[-1e6, 1e6)`, and the compression size is 100 unless
 stated otherwise. The table gives Criterion's median time for 1.0.1 and for
 this repository, measured one after the other in the same session; throughput
-is derived from the unreleased time.
+is derived from the 1.1.0 time.
 
-| Benchmark | Input | 1.0.1 | Unreleased | Throughput |
+| Benchmark | Input | 1.0.1 | 1.1.0 | Throughput |
 | --- | --- | ---: | ---: | ---: |
 | `merge_sorted` into an empty digest | 10 000 sorted values | 20.8 µs | 11.5 µs | 871 M values/s |
 | | 100 000 | 191 µs | 108 µs | 929 M values/s |
@@ -88,7 +88,7 @@ cargo run --release --example accuracy
 exact quantiles of one million deterministic samples. `single` ingests one
 sorted batch; `streamed` merges 100 digests of 10 000 samples each. The
 reference is the sorted sample at index `round(q · (n − 1))`. Relative errors
-at compression 100, 1.0.1 → unreleased:
+at compression 100, 1.0.1 → 1.1.0:
 
 | Distribution | Mode | p50 | p99 | p99.9 | p99.95 | p99.99 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -110,7 +110,7 @@ followed by 400 000 copies of `1e6`: estimates on the ramp are off by half a
 rank, and the plateau is exact. These are observations for these samples,
 not error bounds; the t-digest has no distribution-independent error bound.
 
-At p99, p99.9 and p99.99 the unreleased interpolation is up to 16 times more
+At p99, p99.9 and p99.99 the 1.1.0 interpolation is up to 16 times more
 accurate than 1.0.1 on the normal, lognormal, exponential and bimodal samples,
 except for the streamed normal p99.99 (0.36% → 1.2%) and the streamed
 exponential p99.99, which is about unchanged. On the uniform sample, whose
@@ -133,7 +133,7 @@ CKMS and Greenwald-Khanna, k = 200 for KLL), best of several runs.
 
 | Sketch | Algorithm | Parameters |
 | --- | --- | --- |
-| `tdigest`, unreleased (this repository) | t-digest after folly, buffered `push`, interpolation that reproduces the centroid means | `new_with_size(100)` |
+| `tdigest` 1.1.0 (this repository) | t-digest after folly, buffered `push`, interpolation that reproduces the centroid means | `new_with_size(100)` |
 | `tdigest` 1.0.1 | the same with linear interpolation between centroid means | `new_with_size(100)` |
 | `tdigest` 0.2.3 | the previous release line of this crate | `new_with_size(100)` |
 | `tdigests` 1.0.1 | t-digest, built from batches | `compress(100)` |
@@ -156,9 +156,9 @@ metric to compare across sketches.
 
 | Sketch | Ingestion | uniform | normal | lognormal | exponential | bimodal | adversarial |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **tdigest, unreleased** | stream | 2.9e-3 | 3.1e-4 | 1.3e-3 | 2.6e-3 | 2.0e-3 | 0 |
-| **tdigest, unreleased** | batch | 7.4e-5 | 6.2e-5 | 9.5e-5 | 3.7e-5 | 1.8e-5 | 0 |
-| **tdigest, unreleased** | merge of 100 | 3.3e-4 | 2.8e-4 | 1.6e-4 | 2.0e-4 | 2.5e-4 | 0 |
+| **tdigest 1.1.0** | stream | 2.9e-3 | 3.1e-4 | 1.3e-3 | 2.6e-3 | 2.0e-3 | 0 |
+| **tdigest 1.1.0** | batch | 7.4e-5 | 6.2e-5 | 9.5e-5 | 3.7e-5 | 1.8e-5 | 0 |
+| **tdigest 1.1.0** | merge of 100 | 3.3e-4 | 2.8e-4 | 1.6e-4 | 2.0e-4 | 2.5e-4 | 0 |
 | tdigest 1.0.1 | stream | 1.0e-3 | 5.1e-4 | 1.5e-3 | 2.3e-3 | 1.5e-3 | 0 |
 | tdigest 1.0.1 | batch | 7.7e-5 | 1.4e-4 | 2.0e-4 | 1.5e-4 | 1.2e-4 | 0 |
 | tdigest 1.0.1 | merge of 100 | 3.1e-4 | 2.1e-4 | 2.7e-4 | 2.6e-4 | 1.7e-4 | 0 |
@@ -183,9 +183,9 @@ KLL is randomized; its rows change from run to run.
 
 | Sketch | Ingestion | uniform | normal | lognormal | exponential | bimodal | adversarial |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **tdigest, unreleased** | stream | 0.012% | 0.12% | 4.9% | 0.066% | 0.11% | 0 |
-| **tdigest, unreleased** | batch | 0.00012% | 0.12% | 0.77% | 0.18% | 0.076% | 0 |
-| **tdigest, unreleased** | merge of 100 | 0.015% | 0.28% | 0.35% | 0.21% | 0.033% | 0 |
+| **tdigest 1.1.0** | stream | 0.012% | 0.12% | 4.9% | 0.066% | 0.11% | 0 |
+| **tdigest 1.1.0** | batch | 0.00012% | 0.12% | 0.77% | 0.18% | 0.076% | 0 |
+| **tdigest 1.1.0** | merge of 100 | 0.015% | 0.28% | 0.35% | 0.21% | 0.033% | 0 |
 | tdigest 1.0.1 | stream | 0.011% | 1.3% | 9.6% | 1.8% | 0.52% | 0 |
 | tdigest 1.0.1 | batch | 0.000072% | 1.2% | 5.4% | 1.9% | 0.71% | 0 |
 | tdigest 1.0.1 | merge of 100 | 0.014% | 0.72% | 4.8% | 1.4% | 0.48% | 0 |
@@ -210,7 +210,7 @@ prints the errors at p50 and p99.
 | Sketch | stream (M values/s) | batch (M values/s) | sorted batch (M values/s) | merge of 100 | query | bulk query (per quantile) |
 |---|---:|---:|---:|---:|---:|---:|
 | exact (sort a `Vec`) | 76.6 | 85.0 | n/a | 12.1 ms | 0.59 ns | n/a |
-| **tdigest, unreleased** | 75.6 | 76.9 | 1045 | 145 µs | 34.0 ns | 13.0 ns |
+| **tdigest 1.1.0** | 75.6 | 76.9 | 1045 | 145 µs | 34.0 ns | 13.0 ns |
 | tdigest 1.0.1 | 78.0 | 72.0 | 590 | 202 µs | 17.7 ns | 10.2 ns |
 | tdigest 0.2.3 | 4.31 | 69.1 | 1035 | 187 µs | 12.9 ns | n/a |
 | tdigests 1.0.1 | n/a | 36.3 | 131 | 1.92 ms | 69.8 ns | n/a |
@@ -221,8 +221,8 @@ prints the errors at p50 and p99.
 | quantiles GK | 3.85 | n/a | n/a | n/a | 107 ns | n/a |
 | datasketches KLL | 36.8 | n/a | n/a | 300 µs | 2.81 µs | 12.3 ns |
 
-The rows come from one run of the comparison on this repository, which prints
-itself as `tdigest 1.0.1`, the version in `Cargo.toml`. The row of the 1.0.1
+The rows come from one run of the comparison on this repository, made before
+its version was set to 1.1.0 (it printed itself as `tdigest 1.0.1`). The row of the 1.0.1
 release comes from the same harness run on the 1.0.1 source right after it;
 the 0.2.3 rows of the two runs agree within 6% (sorted batch 1035 and 1097 M
 values/s, query 12.9 and 13.2 ns).
@@ -234,7 +234,7 @@ Queries are the mean over the 1000 quantiles `(i + 0.5) / 1000`.
 | Sketch | Entries (largest over the six inputs) | Bytes |
 |---|---:|---:|
 | exact | 1 000 000 | 8.00 MB |
-| **tdigest**, unreleased and 1.0.1 | 100 centroids | 1.60 kB |
+| **tdigest** 1.1.0 and 1.0.1 | 100 centroids | 1.60 kB |
 | tdigests 1.0.1 | 100 centroids | 1.60 kB |
 | pdatastructs 0.7.0 | 73 centroids | 1.17 kB |
 | datasketches t-digest | 159 centroids | 2.54 kB |
@@ -269,7 +269,7 @@ function is curved: in a convex tail a centroid's mean lies above the value at
 the centre of its rank interval, and the straight line between two means lies
 above the curve. On the lognormal batch, p99.9 was off by 5.4%. 0.2.3's local
 slope across both neighbours, which can step backwards at bucket boundaries,
-reached 0.79% on the same centroids. The unreleased interpolation reproduces
+reached 0.79% on the same centroids. The 1.1.0 interpolation reproduces
 every centroid's mean as the average of a monotone curve over its rank
 interval ([architecture.md](architecture.md#estimate_quantile----querying));
 on the same centroids p99.9 is off by 0.77%, and by 0.35% after a merge of

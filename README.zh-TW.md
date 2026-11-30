@@ -27,7 +27,7 @@
 
 ```toml
 [dependencies]
-tdigest = "1.0"
+tdigest = "1.1"
 ```
 
 ### 選用 feature
@@ -40,7 +40,7 @@ tdigest = "1.0"
 
 ```toml
 [dependencies]
-tdigest = { version = "1.0", features = ["serde"] }
+tdigest = { version = "1.1", features = ["serde"] }
 ```
 
 ## 快速開始
@@ -235,7 +235,7 @@ Rust **1.62**，由 CI 驗證。
 
 ```toml
 [dependencies]
-tdigest = { version = "1.0", default-features = false }
+tdigest = { version = "1.1", default-features = false }
 ```
 
 在這個設定下加上 `features = ["serde"]`，serde 一樣能用。

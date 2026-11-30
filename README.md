@@ -27,7 +27,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tdigest = "1.0"
+tdigest = "1.1"
 ```
 
 ### Optional features
@@ -40,7 +40,7 @@ tdigest = "1.0"
 
 ```toml
 [dependencies]
-tdigest = { version = "1.0", features = ["serde"] }
+tdigest = { version = "1.1", features = ["serde"] }
 ```
 
 ## Quick start
@@ -254,7 +254,7 @@ Disable default features to use the crate with `alloc` but without `std`:
 
 ```toml
 [dependencies]
-tdigest = { version = "1.0", default-features = false }
+tdigest = { version = "1.1", default-features = false }
 ```
 
 Serde also works in this configuration by adding `features = ["serde"]`.

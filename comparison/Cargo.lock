@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "tdigest"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
 ]
@@ -228,7 +228,7 @@ dependencies = [
  "rand_distr",
  "sketches-ddsketch",
  "tdigest 0.2.3",
- "tdigest 1.0.1",
+ "tdigest 1.1.0",
  "tdigests",
 ]
 

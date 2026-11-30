@@ -15,7 +15,7 @@ where it mattered, the measured outcome ("Execution result"). The
 | 2 | [mutable-api.md](mutable-api.md) — buffered mutable ingestion API | Done in 1.0.0 |
 | 3 | [correctness.md](correctness.md) — NaN policy, `estimate_rank`, edge cases | Done in 1.0.0 and 1.0.1 |
 | 4 | [testing.md](testing.md) — property tests, fuzzing, tighter assertions | Done in 1.0.0 and 1.0.1 |
-| 5 | [performance.md](performance.md) — micro-optimizations | Done in 1.0.0 and 1.0.1; item 7 after 1.0.1 (unreleased) |
+| 5 | [performance.md](performance.md) — micro-optimizations | Done in 1.0.0 and 1.0.1; item 7 in 1.1.0 |
 | 6 | [packaging.md](packaging.md) — feature rename, no_std, docs, CI | Done in 1.0.0 |
 
 Since then the algorithm has been verified in Lean 4 and compared with other
@@ -30,7 +30,7 @@ settled by that work:
   one more reason it was kept.
 - **`quantiles` versus `estimate_quantile`** (performance item 6): the bulk
   query returns what the scalar one returns (Lean: `quantiles_eq_map`), and
-  since the interpolation of the Unreleased section both compute the same
+  since the interpolation of 1.1.0 both compute the same
   bits, also with fractional weights.
 
 ## Future work
@@ -38,7 +38,7 @@ settled by that work:
 In order of expected value; none has a plan yet.
 
 - **Interpolation for overlapping centroids.** The interpolation of the
-  Unreleased section reproduces each centroid's mean, which made tail
+  1.1.0 release reproduces each centroid's mean, which made tail
   estimates several times more accurate and is monotone in floating point by
   construction (see [benchmarks.md](../benchmarks.md#4-what-the-numbers-say)
   and [verification.md](../verification.md#6-exact-arithmetic-and-floating-point)).

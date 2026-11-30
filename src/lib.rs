@@ -9,7 +9,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! tdigest = "1.0"
+//! tdigest = "1.1"
 //! ```
 //!
 //! ## Example
