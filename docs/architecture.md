@@ -162,24 +162,33 @@ changing merge order can change the resulting centroids and estimates.
 
 Given a quantile `q` in [0.0, 1.0], estimate the corresponding value:
 
-1. **Edge cases**: return `None` for an empty digest; return `min` for q=0; return `max` for q=1.
-2. **Locate the centroid**: compute `rank = q * count`, then walk the centroids to find which one contains that rank. For `q > 0.5`, walk from the right (high values) for better numerical accuracy; for `q <= 0.5`, walk from the left.
-3. **Interpolate between rank midpoints**: place each centroid's mean at the center of its cumulative-weight interval, then interpolate toward the adjacent centroid center on the requested side. At the tails, interpolate toward `min` or `max`. This keeps the estimate continuous across centroid boundaries even when neighboring weights or value gaps differ.
+1. **Edge cases**: return `None` for an empty digest, `min` for `q <= 0` and `max` for `q >= 1`.
+2. **Locate the centroid**: compute `rank = q * count` and walk the centroids from the last one down, subtracting weights from `count`, until the start of a centroid's rank interval is at or below `rank`. Every `q` uses the same walk, and `quantiles` computes the same starts, so each rank interval has exactly one start in floating point too.
+3. **Boundary values**: the value at the boundary between two neighbouring centroids comes from a monotone cubic (Fritsch and Carlson, with the slopes of Fritsch and Butland) through the knots `(0, min)`, `(centre of centroid i, mean i)` and `(count, max)`, evaluated at the boundary and clamped to the two means. Next to a centroid of a single sample it is the straight line between the two means. Because each boundary value lies between the means of the two centroids it separates, the boundary values never decrease from `min` to `max`.
+4. **Profile**: within its rank interval, the centroid's samples are reconstructed as a monotone curve between its two boundary values whose average is the centroid's mean. With the mean in the middle third between the boundary values the curve is a parabola; otherwise it is flat near one boundary and rises quadratically to the other. In the first and the last centroid the curve may instead end short of `min` or `max`: those are single samples at the very ends of the rank range. A centroid of a single sample (weight at most one) is placed at the centre of its interval with straight lines to both boundaries, so a digest of single samples interpolates linearly between them, the `i`-th smallest at rank `i + 1/2`.
 
 ```text
-                   centroid[pos-1]    centroid[pos]    centroid[pos+1]
-                        |                 |                 |
-    value:         ─────●─────────────────●─────────────────●─────
-                                          ^
-                                    interpolated value
+rank:   0 ──── centroid 0 ────┬──── centroid 1 ────┬─ … ─┬── centroid n-1 ── count
+value:  min  ≤  b(1)  ≤  …    ≤    b(2)   ≤   …    ≤  …  ≤   b(n-1)  ≤  …  ≤  max
+        in each interval, a monotone curve from b(i) to b(i+1) that averages to mean i
 ```
 
+Interpolating linearly between the means of neighbouring centroids, which 1.0
+did, is biased wherever the quantile function is curved: in a convex tail a
+centroid's mean lies above the value at the centre of its interval, and the
+straight line between two means lies above the curve. Reproducing each mean as
+an average instead removes most of that bias, which is largest in the tails of
+skewed data. The estimate lies in `[min, max]` and is non-decreasing in `q`,
+also in floating point: every step from `q` to the estimate is a non-decreasing
+function of the previous one, and each centroid's values are clamped to its
+boundary values.
+
 Quantiles outside `[0, 1]` return the nearest endpoint. For several quantiles,
-`quantiles` builds cumulative centroid weights once and uses binary search for
-each requested rank. Inputs need not be sorted, and outputs retain input order.
-It uses the same interpolation rule as `estimate_quantile`. Empty query slices
-return immediately, and a single query uses the scalar path without allocating
-a cumulative-weight vector.
+`quantiles` computes the starts of the rank intervals and every boundary value
+once and uses binary search for each requested rank. Inputs need not be sorted,
+and outputs retain input order. The results are exactly those of
+`estimate_quantile`. Empty query slices return immediately, and a single query
+uses the scalar path without allocating.
 
 ### `estimate_rank` and `trimmed_mean`
 
@@ -242,14 +251,16 @@ requested quantiles. The final centroid sort is included in these bounds.
 | `flush` | `O(m log m)` when the buffer is full | `O(m)` compression result; reuses the buffer |
 | `merge_digests` | `O(C log C)` | `O(C + m)` collected centroids and result |
 | `estimate_quantile` / `estimate_rank` / `trimmed_mean` | `O(c)` | `O(1)` |
-| `quantiles` | `O(c + k log c)` | `O(c + k)` cumulative weights and output |
+| `quantiles` | `O(c + k log c)` | `O(c + k)` interval starts, boundary values and output |
 | `mean` | `O(1)` normally; `O(c + m)` if the sum is non-finite | `O(1)` |
 | Other summary accessors | `O(1)` | `O(1)` |
 
 The amortized ingestion bound assumes the buffer is allowed to fill. Flushing
 after every insertion repeatedly recompresses the existing centroids. Batch
-queries amortize the cumulative-weight pass when requesting many percentiles;
-a single `estimate_quantile` avoids that allocation.
+queries amortize the pass over the centroids when requesting many percentiles;
+a single `estimate_quantile` avoids the allocation. `estimate_quantile` walks
+from the largest centroid down, so high quantiles such as p99 visit only a few
+centroids and low ones visit nearly all of them.
 
 Each centroid holds 16 bytes of payload. A full mutable ingestion buffer adds
 `5 * m` values, or `40 * m` bytes; batch-only digests do not allocate it.
@@ -345,6 +356,7 @@ t-digest/
 ├── tests/
 │   ├── audit_regressions.rs    # Constructor, serde validation regressions
 │   ├── numeric_regressions.rs  # Overflow, ordering, interpolation regressions
+│   ├── quantile_regressions.rs # Floating-point monotonicity, count mismatch, interpolation properties
 │   └── lean_differential.rs    # Bit-for-bit comparison with the Lean model
 ├── lean/                       # Lean 4 model, proofs, and the tdigest-model executable
 │   ├── TDigest/                # Model, theorems, axiom audit (see lean/README.md)

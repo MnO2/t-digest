@@ -5,7 +5,9 @@ use tdigest::TDigest;
 
 const SAMPLE_COUNT: usize = 1_000_000;
 const MAX_SIZE: usize = 100;
-const QUANTILES: [f64; 11] = [0.0001, 0.001, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 0.999, 0.9999];
+const QUANTILES: [f64; 12] = [
+    0.0001, 0.001, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 0.999, 0.9995, 0.9999,
+];
 
 fn samples(name: &str, seed: u64) -> Vec<f64> {
     let mut rng = StdRng::seed_from_u64(seed);

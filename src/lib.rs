@@ -184,6 +184,102 @@ fn fraction_between(value: f64, left: f64, right: f64) -> f64 {
     }
 }
 
+// `value` clamped to `[lower, upper]`, and `lower` if `value` is NaN. Unlike
+// `f64::clamp` it never panics, and unlike `f64::max` it treats NaN the same way
+// as the Lean model's comparisons do.
+fn clamp_to(value: f64, lower: f64, upper: f64) -> f64 {
+    if lower <= value {
+        if value <= upper {
+            value
+        } else {
+            upper
+        }
+    } else {
+        lower
+    }
+}
+
+// How a centroid's samples are spread over its rank interval: at relative
+// position `x` in `[0, 1]` of the interval, the fraction of the way from the
+// value at its lower boundary to the value at its upper boundary. `t` is the
+// position of the centroid's mean in the same terms. Except for single samples,
+// the profile's average over `[0, 1]` is `t`: the estimate reproduces every
+// centroid's mean, which is what corrects the bias of interpolating between
+// means where the quantile function is curved.
+//
+// * A single sample is placed at the centre of its interval, with straight
+//   lines to both boundaries, so that a digest of single samples interpolates
+//   linearly between them.
+// * With the mean in the middle third, a parabola from 0 to 1.
+// * With the mean in the lower third, the profile is flat at 0 and then rises
+//   to 1 as a parabola that starts with zero slope. In the last centroid it is
+//   instead a parabola from 0 with zero slope that ends at `3 t`, below 1: the
+//   maximum, a single sample, is left at the very end of the rank range. The
+//   upper third is symmetric, with the first centroid and the minimum.
+//
+// Every branch is non-decreasing in `x`, in floating point too: each combines
+// `x` only through non-decreasing operations on non-negative factors, which
+// rounding preserves (Lean: `profile_mono`).
+fn profile(single: bool, first: bool, last: bool, t: f64, x: f64) -> f64 {
+    if single {
+        if x < 0.5 {
+            (2.0 * x) * t
+        } else {
+            t + (1.0 - t) * (2.0 * x - 1.0)
+        }
+    } else if 3.0 * t < 1.0 {
+        if last {
+            (3.0 * t) * (x * x)
+        } else {
+            let start = 1.0 - 3.0 * t;
+            if x <= start {
+                0.0
+            } else {
+                let u = clamp_to((x - start) / (3.0 * t), 0.0, 1.0);
+                u * u
+            }
+        }
+    } else if 3.0 * t > 2.0 {
+        if first {
+            let s = 1.0 - x;
+            1.0 - (3.0 - 3.0 * t) * (s * s)
+        } else {
+            let end = 3.0 - 3.0 * t;
+            if x >= end {
+                1.0
+            } else {
+                let u = clamp_to((end - x) / end, 0.0, 1.0);
+                1.0 - u * u
+            }
+        }
+    } else {
+        // `x (1 + a (1 - x))` with `a = 6 t - 3` in `[-1, 1]`, written so that
+        // both factors are non-decreasing (`a <= 0`) or non-increasing (`a > 0`).
+        let a = 6.0 * t - 3.0;
+        if a <= 0.0 {
+            x * clamp_to(1.0 + a * (1.0 - x), 0.0, 1.0)
+        } else {
+            1.0 - (1.0 - x) * clamp_to(1.0 - a * x, 0.0, 1.0)
+        }
+    }
+}
+
+// The slope of the monotone cubic at a knot, from the slopes and spacings of
+// the secants on either side: their weighted harmonic mean (Fritsch and
+// Butland), or zero where the knots are level on either side (Lean:
+// `knotSlope`).
+fn slope_between(left: (f64, f64), right: (f64, f64)) -> f64 {
+    let (left_slope, left_spacing) = left;
+    let (right_slope, right_spacing) = right;
+    if left_slope > 0.0 && right_slope > 0.0 {
+        let left_weight = 2.0 * right_spacing + left_spacing;
+        let right_weight = right_spacing + 2.0 * left_spacing;
+        (left_weight + right_weight) / (left_weight / left_slope + right_weight / right_slope)
+    } else {
+        0.0
+    }
+}
+
 impl Default for Centroid {
     fn default() -> Self {
         Centroid { mean: 0.0, weight: 1.0 }
@@ -785,14 +881,21 @@ impl TDigest {
     }
 
     /// Estimate the value at quantile `q` (0.0 to 1.0).
-    /// Returns `None` if the digest is empty. Values below zero return the
-    /// minimum; values above one return the maximum.
+    /// Returns `None` if the digest is empty. Values at or below zero return the
+    /// minimum; values at or above one return the maximum.
     ///
-    /// Each centroid's mean is placed at the centre of its rank interval, and
-    /// the estimate interpolates linearly in rank between neighbouring
-    /// centres, or between the outermost centres and the minimum or maximum.
-    /// The result always lies between [`TDigest::min`] and [`TDigest::max`],
-    /// and is non-decreasing in `q` up to floating-point rounding.
+    /// Every centroid stands for samples spread over an interval of ranks as
+    /// wide as its weight. The estimate reconstructs how they are spread: on
+    /// each interval a monotone curve whose average is the centroid's mean (a
+    /// parabola, or a curve that is flat at one end and quadratic at the other
+    /// when the mean lies close to one end), between values at the interval
+    /// boundaries that a monotone cubic through the means provides. The
+    /// minimum and maximum are single samples at the ends of the rank range. A
+    /// centroid of a single sample is placed at the centre of its interval, so
+    /// a digest of single samples interpolates linearly between them.
+    ///
+    /// The result lies between [`TDigest::min`] and [`TDigest::max`] and is
+    /// non-decreasing in `q`, exactly, also in floating point.
     ///
     /// ```
     /// use tdigest::TDigest;
@@ -810,61 +913,38 @@ impl TDigest {
         if self.centroids.is_empty() {
             return None;
         }
+        if q <= 0.0 {
+            return self.min;
+        }
+        if q >= 1.0 {
+            return self.max;
+        }
 
-        let count = self.count;
-        let rank: f64 = q * count;
+        let rank: f64 = q * self.count;
 
-        // Find the centroid whose rank interval contains `rank`, and the weight
-        // before it: from the left for the lower half and from the right for
-        // the upper half. When `count` equals the total centroid weight, both
-        // loops find the same centroid (Lean: `scan_spec`), and the estimate
-        // is monotone in `q` (Lean: `estimateQuantile_spec`,
-        // `estimateQuantile_mono`).
-        let mut pos: usize;
-        let mut t: f64;
-        if q > 0.5 {
-            if q >= 1.0 {
-                return self.max;
-            }
-
-            pos = 0;
-            t = count;
-
-            for (k, centroid) in self.centroids.iter().enumerate().rev() {
-                t -= centroid.weight();
-
-                if rank >= t {
-                    pos = k;
-                    break;
-                }
-            }
-        } else {
-            if q <= 0.0 {
-                return self.min;
-            }
-
-            pos = self.centroids.len() - 1;
-            t = 0.0;
-
-            for (k, centroid) in self.centroids.iter().enumerate() {
-                if rank < t + centroid.weight() {
-                    pos = k;
-                    break;
-                }
-
-                t += centroid.weight();
+        // Find the centroid whose rank interval contains `rank`, and where the
+        // interval starts, by subtracting weights from `count`. The same loop
+        // for every `q`, which `quantiles` repeats, gives every rank interval
+        // one start, so that the estimate is monotone in floating point too
+        // (Lean: `scan_spec`, `estimateQuantile_spec`, `estimateQuantile_mono`).
+        let mut pos = 0;
+        let mut weight_before = self.count;
+        for (k, centroid) in self.centroids.iter().enumerate().rev() {
+            weight_before -= centroid.weight();
+            if rank >= weight_before {
+                pos = k;
+                break;
             }
         }
 
-        Some(self.interpolate_quantile(pos, rank, t))
+        let (lower, upper) = self.boundaries_of(pos);
+        Some(self.interpolate_quantile(pos, rank, weight_before, lower, upper))
     }
 
-    /// Estimate several quantiles with one cumulative-weight pass.
+    /// Estimate several quantiles with one pass over the centroids.
     ///
-    /// Quantiles do not need to be sorted. Each result has the same semantics as
-    /// [`TDigest::estimate_quantile`]: for digests built by ingestion the
-    /// results are identical, and with fractional centroid weights they can
-    /// differ in the last bit above the median.
+    /// Quantiles do not need to be sorted. Each result is exactly what
+    /// [`TDigest::estimate_quantile`] returns for the same quantile.
     ///
     /// ```
     /// use tdigest::TDigest;
@@ -886,17 +966,32 @@ impl TDigest {
             return qs.iter().map(|q| self.estimate_quantile(*q)).collect();
         }
 
-        let mut total = 0.0;
-        let cumulative_weights: Vec<f64> = self
-            .centroids
-            .iter()
-            .map(|centroid| {
-                total += centroid.weight();
-                total
+        // The starts of the rank intervals, computed exactly as in
+        // `estimate_quantile`, and every boundary value once, from every secant
+        // and every slope of the monotone cubic computed once.
+        let len = self.centroids.len();
+        let mut starts = vec![0.0; len];
+        let mut weight_before = self.count;
+        for (k, centroid) in self.centroids.iter().enumerate().rev() {
+            weight_before -= centroid.weight();
+            starts[k] = weight_before;
+        }
+        let secants: Vec<(f64, f64)> = (0..=len).map(|j| self.secant(j)).collect();
+        let slopes: Vec<f64> = (0..=len)
+            .map(|j| {
+                if j == 0 {
+                    0.0
+                } else {
+                    slope_between(secants[j - 1], secants[j])
+                }
             })
             .collect();
+        let mut boundaries = Vec::with_capacity(len + 1);
+        boundaries.push(self.min.unwrap());
+        boundaries.extend((1..len).map(|i| self.inner_boundary(i, || (slopes[i], slopes[i + 1]))));
+        boundaries.push(self.max.unwrap());
 
-        // The binary search finds the centroid the scalar loops find (Lean:
+        // The binary search finds the centroid the scalar loop finds (Lean:
         // `quantiles_eq_map`).
         qs.iter()
             .map(|q| {
@@ -908,49 +1003,110 @@ impl TDigest {
                 }
 
                 let rank = *q * self.count;
-                let pos = cumulative_weights
-                    .partition_point(|cumulative_weight| *cumulative_weight <= rank)
-                    .min(self.centroids.len() - 1);
-                let weight_before = if pos == 0 { 0.0 } else { cumulative_weights[pos - 1] };
-                Some(self.interpolate_quantile(pos, rank, weight_before))
+                let pos = starts.partition_point(|start| *start <= rank).saturating_sub(1);
+                Some(self.interpolate_quantile(pos, rank, starts[pos], boundaries[pos], boundaries[pos + 1]))
             })
             .collect()
     }
 
-    #[inline(always)]
-    fn interpolate_quantile(&self, pos: usize, rank: f64, weight_before: f64) -> f64 {
-        let centroid = &self.centroids[pos];
-        let offset = (rank - weight_before) / centroid.weight() - 0.5;
-        // Interpolate between centroid centers in rank space. Using a local
-        // slope across both neighbors can jump backwards at bucket boundaries.
-        // Below the centre of centroid `pos` this is the line to the previous
-        // centre (or to `min`), above it the line to the next centre (or to
-        // `max`); in exact arithmetic both clamps below never change a value
-        // (Lean: `interpolateQuantile_spec`).
-        let (neighbor, weight_fraction) = if offset < 0.0 {
-            if pos == 0 {
-                (self.min.unwrap(), 1.0)
-            } else {
-                let previous = &self.centroids[pos - 1];
-                (
-                    previous.mean(),
-                    centroid.weight() / (previous.weight() + centroid.weight()),
-                )
-            }
-        } else if pos + 1 == self.centroids.len() {
-            (self.max.unwrap(), 1.0)
+    // Knot `j` of the monotone cubic that provides the boundary values: the
+    // minimum at rank zero (`j == 0`), the mean of centroid `j - 1` at the centre
+    // of its rank interval, and the maximum at `count` (`j == len + 1`). Returns
+    // the value and the weight of the knot's centroid, zero at the two ends.
+    fn knot(&self, j: usize) -> (f64, f64) {
+        if j == 0 {
+            (self.min.unwrap(), 0.0)
+        } else if j <= self.centroids.len() {
+            let centroid = &self.centroids[j - 1];
+            (centroid.mean(), centroid.weight())
         } else {
-            let next = &self.centroids[pos + 1];
-            (next.mean(), centroid.weight() / (centroid.weight() + next.weight()))
+            (self.max.unwrap(), 0.0)
+        }
+    }
+
+    // The slope between knots `j` and `j + 1`, and the distance between them:
+    // half of each knot's weight. Weights are added before halving, so that
+    // subnormal weights do not vanish.
+    fn secant(&self, j: usize) -> (f64, f64) {
+        let (left, left_weight) = self.knot(j);
+        let (right, right_weight) = self.knot(j + 1);
+        let spacing = (left_weight + right_weight) / 2.0;
+        ((right - left) / spacing, spacing)
+    }
+
+    // The value at the boundary between centroids `i - 1` and `i`, for
+    // `0 < i < len`: the cubic Hermite polynomial between their centres, with the
+    // slopes of the monotone cubic at their knots `i` and `i + 1` (computed only
+    // when needed), or the straight line between the two means if either
+    // centroid is a single sample. Clamping to the two means makes the boundary
+    // values non-decreasing from `min` to `max` (Lean: `boundary`,
+    // `boundary_mono`).
+    fn inner_boundary(&self, i: usize, slopes: impl FnOnce() -> (f64, f64)) -> f64 {
+        let left = &self.centroids[i - 1];
+        let right = &self.centroids[i];
+        let total = left.weight() + right.weight();
+        let t = left.weight() / total;
+        let value = if left.weight() <= 1.0 || right.weight() <= 1.0 {
+            interpolate(left.mean(), right.mean(), t)
+        } else {
+            let (left_slope, right_slope) = slopes();
+            let s = 1.0 - t;
+            left.mean()
+                + (right.mean() - left.mean()) * (t * t * (3.0 - 2.0 * t))
+                + total / 2.0 * (t * s * s * left_slope - t * t * s * right_slope)
         };
-        // Normalize before halving so positive subnormal weights remain usable.
-        let offset_magnitude = if offset < 0.0 { -offset } else { offset };
-        interpolate(
-            centroid.mean(),
-            neighbor,
-            (offset_magnitude * 2.0 * weight_fraction).clamp(0.0, 1.0),
-        )
-        .clamp(self.min.unwrap(), self.max.unwrap())
+        clamp_to(value, left.mean(), right.mean())
+    }
+
+    // The boundary values at either end of centroid `pos`'s rank interval:
+    // `min` before the first centroid, `max` after the last one, and between
+    // centroids `inner_boundary`. The two share the secants between knots `pos`
+    // and `pos + 2` and the slope at knot `pos + 1`, which are computed once.
+    fn boundaries_of(&self, pos: usize) -> (f64, f64) {
+        let len = self.centroids.len();
+        let left = self.secant(pos);
+        let right = self.secant(pos + 1);
+        let middle = slope_between(left, right);
+        let lower = if pos == 0 {
+            self.min.unwrap()
+        } else {
+            self.inner_boundary(pos, || (slope_between(self.secant(pos - 1), left), middle))
+        };
+        let upper = if pos + 1 == len {
+            self.max.unwrap()
+        } else {
+            self.inner_boundary(pos + 1, || (middle, slope_between(right, self.secant(pos + 2))))
+        };
+        (lower, upper)
+    }
+
+    // The estimate at `rank` in the rank interval of centroid `pos`, which starts
+    // at `weight_before` and has the boundary values `lower` and `upper`. It is
+    // non-decreasing in `rank` and stays within `[lower, upper]` (Lean:
+    // `interpolateQuantile_mono`, `interpolateQuantile_mem`), in floating point
+    // too: every step is a non-decreasing function of the previous one, and
+    // `interpolate` is non-decreasing in its fraction when `lower < upper`.
+    #[inline]
+    fn interpolate_quantile(&self, pos: usize, rank: f64, weight_before: f64, lower: f64, upper: f64) -> f64 {
+        if lower < upper {
+            let centroid = &self.centroids[pos];
+            let position = clamp_to((rank - weight_before) / centroid.weight(), 0.0, 1.0);
+            let mean_at = clamp_to(fraction_between(centroid.mean(), lower, upper), 0.0, 1.0);
+            let fraction = clamp_to(
+                profile(
+                    centroid.weight() <= 1.0,
+                    pos == 0,
+                    pos + 1 == self.centroids.len(),
+                    mean_at,
+                    position,
+                ),
+                0.0,
+                1.0,
+            );
+            clamp_to(interpolate(lower, upper, fraction), lower, upper)
+        } else {
+            lower
+        }
     }
 
     /// Estimate the rank (CDF) of `value` by interpolating centroid midpoints.

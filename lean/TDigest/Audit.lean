@@ -48,9 +48,10 @@ assert_standard_axioms inv_empty inv_mergeSorted inv_mergeUnsorted inv_flush buf
   bufInv_extendValues inv_mergeDigests inv_new
 
 -- Queries.
-assert_standard_axioms estimateQuantile_spec estimateQuantile_mono estimateQuantile_mem
-  estimateQuantile_eq_none_iff estimateQuantile_of_nonpos estimateQuantile_of_one_le quantiles_eq_map
-  estimateRank_mem estimateRank_mono estimateRank_of_lt_min estimateRank_of_max_le
+assert_standard_axioms scan_spec profile_mono boundary_mem boundary_mono boundary_range
+  interpolateQuantile_mono interpolateQuantile_mem estimateQuantile_spec estimateQuantile_mono
+  estimateQuantile_mem estimateQuantile_eq_none_iff estimateQuantile_of_nonpos estimateQuantile_of_one_le
+  quantiles_eq_map estimateRank_mem estimateRank_mono estimateRank_of_lt_min estimateRank_of_max_le
   estimateRank_eq_none_iff BufInv.mean_eq trimmedMean_mem trimmedMean_full
 
 -- Arbitrary operation sequences.

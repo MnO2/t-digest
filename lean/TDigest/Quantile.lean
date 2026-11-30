@@ -3,21 +3,109 @@ import TDigest.Knots
 /-!
 # Quantile estimation
 
-Place each centroid's mean at the centre of its rank interval,
-`before i + weight i / 2`, and add `(0, min)` and `(count, max)` at the ends. These are the
-*knots* `(knotX s, knotY s)`, `s = 0, …, n + 1`. In exact arithmetic `estimate_quantile(q)` is
-the piecewise-linear interpolation through the knots, evaluated at rank `q · count`
-(`estimateQuantile_spec`); the two inner `clamp`s of `interpolate_quantile` never change a value.
+Every centroid stands for samples spread over its *rank interval*, from `before i` to
+`before (i + 1)`. `estimate_quantile(q)` finds the centroid whose interval contains the rank
+`q · count` (`estimateQuantile_spec`) and evaluates `interpolate_quantile` there: a *profile*
+of the centroid, a monotone function of the relative position in the interval, between the
+*boundary values* at the two ends of the interval.
 
-The knots' ranks increase strictly and their values weakly, so the estimate is monotone in `q`
-(`estimateQuantile_mono`) and never leaves `[min, max]` (`estimateQuantile_mem`).
-`quantiles` returns exactly what `estimate_quantile` returns for each argument
-(`quantiles_eq_map`).
+* `profile_mono`: every profile is non-decreasing on `[0, 1]`;
+* `boundary_mem`, `boundary_mono`: the boundary values run from `min` to `max` without ever
+  decreasing, because each one is clamped to the means of the two centroids it separates;
+* `interpolateQuantile_mono`, `interpolateQuantile_mem`: within a centroid the estimate is
+  non-decreasing in the rank and stays between the centroid's boundary values.
+
+Hence the estimate is monotone in `q` (`estimateQuantile_mono`) and never leaves `[min, max]`
+(`estimateQuantile_mem`), and `quantiles` returns exactly what `estimate_quantile` returns for
+each argument (`quantiles_eq_map`).
 -/
 
 namespace TDigest
 
 open Digest
+
+/-! ## `clamp_to` -/
+
+theorem clampTo_of_mem {x lo hi : Rat} (h1 : lo ≤ x) (h2 : x ≤ hi) : clampTo x lo hi = x := by
+  simp [clampTo, h1, h2]
+
+theorem clampTo_mem {x lo hi : Rat} (h : lo ≤ hi) : lo ≤ clampTo x lo hi ∧ clampTo x lo hi ≤ hi := by
+  unfold clampTo; split <;> (try split) <;> grind
+
+theorem clampTo_mono {x y lo hi : Rat} (h : lo ≤ hi) (hxy : x ≤ y) : clampTo x lo hi ≤ clampTo y lo hi := by
+  unfold clampTo; split <;> split <;> (try split) <;> (try split) <;> grind
+
+theorem clampTo_unit (x : Rat) : 0 ≤ clampTo x 0 1 ∧ clampTo x 0 1 ≤ 1 := clampTo_mem (by decide)
+
+/-! ## Profiles -/
+
+theorem mul_le_mul_nonneg {a b c d : Rat} (hab : a ≤ b) (hcd : c ≤ d) (ha : 0 ≤ a) (hc : 0 ≤ c) :
+    a * c ≤ b * d :=
+  Rat.le_trans (Rat.mul_le_mul_of_nonneg_left hcd ha)
+    (Rat.mul_le_mul_of_nonneg_right hab (Rat.le_trans hc hcd))
+
+theorem sq_le_sq' {a b : Rat} (ha : 0 ≤ a) (hab : a ≤ b) : a * a ≤ b * b := mul_le_mul_nonneg hab hab ha ha
+
+/-- **Every profile is non-decreasing** on `[0, 1]`, for the mean anywhere in `[0, 1]`. -/
+theorem profile_mono (single first last : Bool) {t x y : Rat} (ht₀ : 0 ≤ t) (ht₁ : t ≤ 1) (hx : 0 ≤ x)
+    (hxy : x ≤ y) (hy : y ≤ 1) : profile single first last t x ≤ profile single first last t y := by
+  unfold profile
+  split
+  · -- A single sample: straight lines to the centre and on to the upper boundary.
+    split <;> split
+    · exact Rat.mul_le_mul_of_nonneg_right (by grind) ht₀
+    · have h1 : 2 * x * t ≤ 1 * t := Rat.mul_le_mul_of_nonneg_right (by grind) ht₀
+      have h2 : 0 ≤ (1 - t) * (2 * y - 1) := Rat.mul_nonneg (by grind) (by grind)
+      grind
+    · grind
+    · have := Rat.mul_le_mul_of_nonneg_left (show 2 * x - 1 ≤ 2 * y - 1 by grind) (show 0 ≤ 1 - t by grind)
+      grind
+  · split
+    · split
+      · exact Rat.mul_le_mul_of_nonneg_left (sq_le_sq' hx hxy) (by grind)
+      · dsimp only
+        split <;> split
+        · exact Rat.le_refl
+        · have := clampTo_unit ((y - (1 - 3 * t)) / (3 * t))
+          exact Rat.mul_nonneg this.1 this.1
+        · grind
+        · have h3 : 0 < 3 * t := by grind
+          have hq : (x - (1 - 3 * t)) / (3 * t) ≤ (y - (1 - 3 * t)) / (3 * t) :=
+            (le_div_iff' h3).2 (by rw [Rat.div_mul_cancel (by grind)]; grind)
+          exact sq_le_sq' (clampTo_unit _).1 (clampTo_mono (by decide) hq)
+    · split
+      · split
+        · dsimp only
+          have h1 : 0 ≤ 1 - y := by grind
+          have := Rat.mul_le_mul_of_nonneg_left (sq_le_sq' h1 (show 1 - y ≤ 1 - x by grind))
+            (show 0 ≤ 3 - 3 * t by grind)
+          grind
+        · dsimp only
+          split <;> split
+          · exact Rat.le_refl
+          · grind
+          · have := clampTo_unit ((3 - 3 * t - x) / (3 - 3 * t))
+            have := Rat.mul_nonneg this.1 this.1
+            grind
+          · have h3 : 0 < 3 - 3 * t := by grind
+            have hq : (3 - 3 * t - y) / (3 - 3 * t) ≤ (3 - 3 * t - x) / (3 - 3 * t) :=
+              (le_div_iff' h3).2 (by rw [Rat.div_mul_cancel (by grind)]; grind)
+            have := sq_le_sq' (clampTo_unit _).1 (clampTo_mono (by decide) hq)
+            grind
+      · dsimp only
+        split
+        · have h1 : 1 + (6 * t - 3) * (1 - x) ≤ 1 + (6 * t - 3) * (1 - y) := by
+            have := Rat.mul_le_mul_of_nonneg_left (show x - y ≤ 0 by grind) (show 0 ≤ -(6 * t - 3) by grind)
+            grind
+          exact mul_le_mul_nonneg hxy (clampTo_mono (by decide) h1) hx (clampTo_unit _).1
+        · have h1 : 1 - (6 * t - 3) * y ≤ 1 - (6 * t - 3) * x := by
+            have := Rat.mul_le_mul_of_nonneg_left hxy (show 0 ≤ 6 * t - 3 by grind)
+            grind
+          have := mul_le_mul_nonneg (show 1 - y ≤ 1 - x by grind) (clampTo_mono (by decide) h1) (by grind)
+            (clampTo_unit _).1
+          grind
+
+/-! ## Digests -/
 
 /-- The facts about a nonempty valid digest that the query proofs use. -/
 structure Ready (d : Digest Rat) (lo hi : Rat) : Prop where
@@ -36,338 +124,142 @@ theorem Inv.ready {d : Digest Rat} {xs : List Rat} (h : Inv d xs) (hne : xs ≠ 
   · exact fun hc => hne (h.summarizes.eq_nil_iff.1 hc)
   · rw [h.count_eq, h.summarizes.weight_eq]
 
-theorem Ready.lo_le_hi {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) : lo ≤ hi := by
+section
+variable {d : Digest Rat} {lo hi : Rat}
+
+theorem Ready.lo_le_hi (hr : Ready d lo hi) : lo ≤ hi := by
   obtain ⟨c, hc⟩ := List.exists_mem_of_ne_nil _ hr.ne_nil
   exact Rat.le_trans (hr.mean_mem c hc).1 (hr.mean_mem c hc).2
 
-theorem Ready.length_pos {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) : 0 < d.centroids.length :=
+theorem Ready.length_pos (hr : Ready d lo hi) : 0 < d.centroids.length :=
   List.length_pos_iff.2 hr.ne_nil
 
-theorem Ready.weight_at {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) {i : Nat}
-    (h : i < d.centroids.length) : 0 < (centroidAt d.centroids i).weight :=
+theorem Ready.weight_at (hr : Ready d lo hi) {i : Nat} (h : i < d.centroids.length) :
+    0 < (centroidAt d.centroids i).weight :=
   hr.weight_pos _ (centroidAt_mem h)
 
-theorem Ready.mean_at {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) {i : Nat}
-    (h : i < d.centroids.length) : lo ≤ (centroidAt d.centroids i).mean ∧ (centroidAt d.centroids i).mean ≤ hi :=
+theorem Ready.mean_at (hr : Ready d lo hi) {i : Nat} (h : i < d.centroids.length) :
+    lo ≤ (centroidAt d.centroids i).mean ∧ (centroidAt d.centroids i).mean ≤ hi :=
   hr.mean_mem _ (centroidAt_mem h)
 
-theorem Ready.mean_mono {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) {i j : Nat} (hij : i ≤ j)
-    (hj : j < d.centroids.length) : (centroidAt d.centroids i).mean ≤ (centroidAt d.centroids j).mean := by
+theorem Ready.mean_mono (hr : Ready d lo hi) {i j : Nat} (hij : i ≤ j) (hj : j < d.centroids.length) :
+    (centroidAt d.centroids i).mean ≤ (centroidAt d.centroids j).mean := by
   rcases Nat.lt_or_eq_of_le hij with h | rfl
   · rw [centroidAt_eq (by omega), centroidAt_eq hj]
     exact List.pairwise_iff_getElem.1 hr.sorted i j (by omega) hj h
   · exact Rat.le_refl
 
-theorem Ready.count_pos {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) : 0 < d.count := by
+theorem Ready.count_pos (hr : Ready d lo hi) : 0 < d.count := by
   rw [hr.count_eq]; exact wsum_pos hr.weight_pos hr.ne_nil
 
-/-! ## Knots -/
+/-! ## Boundary values -/
 
-/-- The rank of knot `s`: `0`, then the centre of each centroid, then the total weight. -/
-def knotX (d : Digest Rat) : Nat → Rat
-  | 0 => 0
-  | i + 1 =>
-    if i < d.centroids.length then before d.centroids i + (centroidAt d.centroids i).weight / 2
-    else wsum d.centroids
+theorem boundary_zero (hr : Ready d lo hi) : d.boundary 0 = lo := by
+  simp [boundary, hr.min_eq]
 
-/-- The value of knot `s`: `min`, then the mean of each centroid, then `max`. -/
-def knotY (d : Digest Rat) (lo hi : Rat) : Nat → Rat
-  | 0 => lo
-  | i + 1 => if i < d.centroids.length then (centroidAt d.centroids i).mean else hi
+theorem boundary_length (hr : Ready d lo hi) : d.boundary d.centroids.length = hi := by
+  have : d.centroids.length ≠ 0 := Nat.pos_iff_ne_zero.1 hr.length_pos
+  simp [boundary, this, hr.max_eq]
 
-/-- The line through `(x₀, y₀)` and `(x₁, y₁)`, evaluated at `r`. -/
-def lerp (x₀ y₀ x₁ y₁ r : Rat) : Rat := y₀ + (y₁ - y₀) * ((r - x₀) / (x₁ - x₀))
+/-- **An interior boundary value lies between the means of the two centroids it separates.** -/
+theorem boundary_mem (hr : Ready d lo hi) {i : Nat} (h₀ : 0 < i) (h₁ : i < d.centroids.length) :
+    (centroidAt d.centroids (i - 1)).mean ≤ d.boundary i ∧ d.boundary i ≤ (centroidAt d.centroids i).mean := by
+  have hne : i ≠ 0 := by omega
+  have hne' : i ≠ d.centroids.length := by omega
+  simp only [boundary, hne, hne', ↓reduceIte]
+  exact clampTo_mem (hr.mean_mono (by omega) h₁)
 
-/-- The interpolation on segment `s`, between knots `s` and `s + 1`. -/
-def segment (d : Digest Rat) (lo hi : Rat) (s : Nat) (r : Rat) : Rat :=
-  lerp (knotX d s) (knotY d lo hi s) (knotX d (s + 1)) (knotY d lo hi (s + 1)) r
+/-- The boundary values on either side of a centroid enclose its mean. -/
+theorem boundary_around (hr : Ready d lo hi) {i : Nat} (h : i < d.centroids.length) :
+    d.boundary i ≤ (centroidAt d.centroids i).mean ∧ (centroidAt d.centroids i).mean ≤ d.boundary (i + 1) := by
+  constructor
+  · cases i with
+    | zero => rw [boundary_zero hr]; exact (hr.mean_at h).1
+    | succ k => exact (boundary_mem hr (by omega) h).2
+  · by_cases hl : i + 1 = d.centroids.length
+    · rw [hl, boundary_length hr]; exact (hr.mean_at h).2
+    · have := (boundary_mem hr (i := i + 1) (by omega) (by omega)).1
+      simpa using this
 
-theorem lerp_mem {x₀ y₀ x₁ y₁ r : Rat} (hx : x₀ < x₁) (h₀ : x₀ ≤ r) (h₁ : r ≤ x₁) (hy : y₀ ≤ y₁) :
-    y₀ ≤ lerp x₀ y₀ x₁ y₁ r ∧ lerp x₀ y₀ x₁ y₁ r ≤ y₁ := by
-  have hpos : 0 < x₁ - x₀ := by grind
-  exact affine_between hy ⟨div_nonneg' (by grind) hpos, div_le_one' hpos (by grind)⟩
-
-theorem lerp_mono {x₀ y₀ x₁ y₁ r r' : Rat} (hx : x₀ < x₁) (hy : y₀ ≤ y₁) (hr : r ≤ r') :
-    lerp x₀ y₀ x₁ y₁ r ≤ lerp x₀ y₀ x₁ y₁ r' := by
-  have hpos : 0 < x₁ - x₀ := by grind
-  have hf : (r - x₀) / (x₁ - x₀) ≤ (r' - x₀) / (x₁ - x₀) :=
-    (le_div_iff' hpos).2 (by rw [Rat.div_mul_cancel (by grind)]; grind)
-  have := Rat.mul_le_mul_of_nonneg_left hf (show 0 ≤ y₁ - y₀ by grind)
-  unfold lerp; grind
-
-section
-variable {d : Digest Rat} {lo hi : Rat}
-
-theorem knotX_lt (hr : Ready d lo hi) {i : Nat} (hi : i ≤ d.centroids.length) : knotX d i < knotX d (i + 1) := by
-  have hn := hr.length_pos
-  cases i with
-  | zero =>
-    have := hr.weight_at hn
-    simp [knotX, hn]; grind
-  | succ k =>
-    have hk : k < d.centroids.length := by omega
-    have hw := hr.weight_at hk
-    have hb := before_succ hk
-    by_cases hk1 : k + 1 < d.centroids.length
-    · have hw' := hr.weight_at hk1
-      simp only [knotX, hk, hk1, ↓reduceIte]
-      rw [hb]; grind
-    · have hlen : k + 1 = d.centroids.length := by omega
-      simp only [knotX, hk, hk1, ↓reduceIte]
-      rw [← before_length, ← hlen, hb]; grind
-
-theorem knotX_mono (hr : Ready d lo hi) {i j : Nat} (hij : i ≤ j) (hj : j ≤ d.centroids.length + 1) :
-    knotX d i ≤ knotX d j := by
+/-- **The boundary values never decrease.** -/
+theorem boundary_mono (hr : Ready d lo hi) {i j : Nat} (hij : i ≤ j) (hj : j ≤ d.centroids.length) :
+    d.boundary i ≤ d.boundary j := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hij
   induction k with
   | zero => exact Rat.le_refl
   | succ k ih =>
-    have := knotX_lt hr (i := i + k) (by omega)
-    have := ih (by omega)
-    rw [← Nat.add_assoc]; grind
+    have h := boundary_around hr (i := i + k) (by omega)
+    have := ih (by omega) (by omega)
+    rw [← Nat.add_assoc]; exact Rat.le_trans this (Rat.le_trans h.1 h.2)
 
-theorem knotY_mem (hr : Ready d lo hi) (i : Nat) : lo ≤ knotY d lo hi i ∧ knotY d lo hi i ≤ hi := by
-  cases i with
-  | zero => exact ⟨Rat.le_refl, hr.lo_le_hi⟩
-  | succ k =>
-    simp only [knotY]
-    split
-    · exact hr.mean_at (by assumption)
-    · exact ⟨hr.lo_le_hi, Rat.le_refl⟩
-
-theorem knotY_mono (hr : Ready d lo hi) {i j : Nat} (hij : i ≤ j) : knotY d lo hi i ≤ knotY d lo hi j := by
-  cases i with
-  | zero => exact (knotY_mem hr j).1
-  | succ k =>
-    cases j with
-    | zero => omega
-    | succ l =>
-      simp only [knotY]
-      split <;> split
-      · exact hr.mean_mono (by omega) (by assumption)
-      · exact (hr.mean_at (by assumption)).2
-      · omega
-      · exact Rat.le_refl
-
-theorem segment_mem (hr : Ready d lo hi) {s : Nat} {r : Rat} (hs : s ≤ d.centroids.length)
-    (h₀ : knotX d s ≤ r) (h₁ : r ≤ knotX d (s + 1)) :
-    knotY d lo hi s ≤ segment d lo hi s r ∧ segment d lo hi s r ≤ knotY d lo hi (s + 1) :=
-  lerp_mem (knotX_lt hr hs) h₀ h₁ (knotY_mono hr (Nat.le_succ s))
-
-/-- **Piecewise-linear interpolation through the knots is monotone.** -/
-theorem segment_mono (hr : Ready d lo hi) {s₁ s₂ : Nat} {r₁ r₂ : Rat} (hs₁ : s₁ ≤ d.centroids.length)
-    (hs₂ : s₂ ≤ d.centroids.length) (h₁ : knotX d s₁ ≤ r₁ ∧ r₁ < knotX d (s₁ + 1))
-    (h₂ : knotX d s₂ ≤ r₂ ∧ r₂ < knotX d (s₂ + 1)) (hr12 : r₁ ≤ r₂) :
-    segment d lo hi s₁ r₁ ≤ segment d lo hi s₂ r₂ := by
-  rcases Nat.lt_trichotomy s₁ s₂ with hs | rfl | hs
-  · have a := (segment_mem hr hs₁ h₁.1 (Rat.le_of_lt h₁.2)).2
-    have b := knotY_mono hr (show s₁ + 1 ≤ s₂ by omega) (lo := lo) (hi := hi)
-    have c := (segment_mem hr hs₂ h₂.1 (Rat.le_of_lt h₂.2)).1
-    grind
-  · exact lerp_mono (knotX_lt hr hs₁) (knotY_mono hr (Nat.le_succ _)) hr12
-  · -- Impossible: segment `s₂` ends before segment `s₁` begins.
-    have := knotX_mono hr (show s₂ + 1 ≤ s₁ by omega) (by omega)
-    grind
+/-- Every boundary value lies between `min` and `max`. -/
+theorem boundary_range (hr : Ready d lo hi) {i : Nat} (h : i ≤ d.centroids.length) :
+    lo ≤ d.boundary i ∧ d.boundary i ≤ hi := by
+  have a := boundary_mono hr (Nat.zero_le i) h
+  have b := boundary_mono hr h (Nat.le_refl _)
+  rw [boundary_zero hr] at a
+  rw [boundary_length hr] at b
+  exact ⟨a, b⟩
 
 end
 
-/-! ## `interpolate_quantile` is the segment interpolation -/
+/-! ## `interpolate_quantile` -/
 
-theorem offset_neg_iff {r B w : Rat} (hw : 0 < w) : (r - B) / w - 1 / 2 < 0 ↔ r < B + w / 2 := by
-  constructor <;> intro h
-  · have := (Rat.div_lt_iff hw).1 (by grind : (r - B) / w < 1 / 2)
+/-- **Within a centroid, the estimate stays between its boundary values.** -/
+theorem interpolateQuantile_mem (d : Digest Rat) (pos : Nat) {rank weightBefore lower upper : Rat}
+    (h : lower ≤ upper) :
+    lower ≤ d.interpolateQuantile pos rank weightBefore lower upper ∧
+      d.interpolateQuantile pos rank weightBefore lower upper ≤ upper := by
+  unfold interpolateQuantile
+  split
+  · exact clampTo_mem h
+  · exact ⟨Rat.le_refl, h⟩
+
+/-- **Within a centroid, the estimate is non-decreasing in the rank.** -/
+theorem interpolateQuantile_mono (d : Digest Rat) (pos : Nat) {r₁ r₂ weightBefore lower upper : Rat}
+    (hw : 0 < (centroidAt d.centroids pos).weight) (h : r₁ ≤ r₂) :
+    d.interpolateQuantile pos r₁ weightBefore lower upper ≤ d.interpolateQuantile pos r₂ weightBefore lower upper := by
+  unfold interpolateQuantile
+  split
+  · rename_i hlu
+    dsimp only
+    generalize (centroidAt d.centroids pos).weight = w at hw ⊢
+    have hp : (r₁ - weightBefore) / w ≤ (r₂ - weightBefore) / w :=
+      (le_div_iff' hw).2 (by rw [Rat.div_mul_cancel (by grind)]; grind)
+    have hu₁ := clampTo_unit ((r₁ - weightBefore) / w)
+    have hu₂ := clampTo_unit ((r₂ - weightBefore) / w)
+    have ht := clampTo_unit (fractionBetween (centroidAt d.centroids pos).mean lower upper)
+    have hf := clampTo_mono (by decide : (0 : Rat) ≤ 1)
+      (profile_mono (decide (w ≤ 1)) (pos == 0) (pos + 1 == d.centroids.length) ht.1 ht.2 hu₁.1
+        (clampTo_mono (by decide) hp) hu₂.2)
+    rw [interpolate_eq, interpolate_eq]
+    apply clampTo_mono (Rat.le_of_lt hlu)
+    have := Rat.mul_le_mul_of_nonneg_left hf (show 0 ≤ upper - lower by grind)
     grind
-  · have : (r - B) / w < 1 / 2 := (Rat.div_lt_iff hw).2 (by grind)
-    grind
-
-/-- The value `interpolate_quantile` returns, once its fraction is known to lie in `[0, 1]` and the
-interpolated value to lie in `[min, max]`. -/
-theorem interpolateQuantile_eq_of {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) {pos : Nat}
-    {rank B o f : Rat} {c : Centroid Rat} {nb : Rat × Rat} (hc : centroidAt d.centroids pos = c)
-    (ho : (rank - B) / c.weight - 1 / 2 = o) (hnb : d.neighbor pos o = nb)
-    (hf : (if o < 0 then -o else o) * 2 * nb.2 = f) (hf01 : 0 ≤ f ∧ f ≤ 1)
-    (hv : lo ≤ c.mean + (nb.1 - c.mean) * f ∧ c.mean + (nb.1 - c.mean) * f ≤ hi) :
-    d.interpolateQuantile pos rank B = c.mean + (nb.1 - c.mean) * f := by
-  simp only [interpolateQuantile, hc, ho, hnb, hr.min_eq, hr.max_eq, Option.getD_some]
-  rw [hf, clamp_of_mem hf01.1 hf01.2, interpolate_eq, clamp_of_mem hv.1 hv.2]
-
-section
-variable {d : Digest Rat} {lo hi : Rat}
-
-/-- Left half of the first centroid: between `(0, min)` and its centre. -/
-theorem iq_left_first (hr : Ready d lo hi) {rank : Rat} (h₀ : 0 < rank)
-    (hlt : rank < (centroidAt d.centroids 0).weight / 2) :
-    d.interpolateQuantile 0 rank (before d.centroids 0) = segment d lo hi 0 rank := by
-  obtain ⟨c, hc⟩ : ∃ c, centroidAt d.centroids 0 = c := ⟨_, rfl⟩
-  rw [hc] at hlt
-  have hw : 0 < c.weight := hc ▸ hr.weight_at hr.length_pos
-  have hm : lo ≤ c.mean ∧ c.mean ≤ hi := hc ▸ hr.mean_at hr.length_pos
-  obtain ⟨o, ho⟩ : ∃ o, (rank - before d.centroids 0) / c.weight - 1 / 2 = o := ⟨_, rfl⟩
-  have hneg : o < 0 := by rw [← ho, before_zero]; exact (offset_neg_iff hw).2 (by grind)
-  have hnb : d.neighbor 0 o = (lo, 1) := by simp [neighbor, hneg, hr.min_eq]
-  have hq : 0 ≤ rank / c.weight := div_nonneg' (Rat.le_of_lt h₀) hw
-  have hq2 : rank / c.weight < 1 / 2 := (Rat.div_lt_iff hw).2 (by grind)
-  have hf01 : 0 ≤ -o * 2 * 1 ∧ -o * 2 * 1 ≤ 1 := by
-    rw [← ho, before_zero]; constructor <;> grind
-  rw [interpolateQuantile_eq_of hr hc ho hnb (by simp [hneg]) hf01
-    (affine_mem hm ⟨Rat.le_refl, hr.lo_le_hi⟩ hf01)]
-  simp only [segment, lerp, knotX, knotY, hr.length_pos, ↓reduceIte, before_zero, hc]
-  rw [← ho, before_zero]
-  grind
-
-/-- Left half of centroid `p + 1`: between the centres of `p` and `p + 1`. -/
-theorem iq_left (hr : Ready d lo hi) {p : Nat} (hp : p + 1 < d.centroids.length) {rank : Rat}
-    (hb : before d.centroids (p + 1) ≤ rank)
-    (hlt : rank < before d.centroids (p + 1) + (centroidAt d.centroids (p + 1)).weight / 2) :
-    d.interpolateQuantile (p + 1) rank (before d.centroids (p + 1)) = segment d lo hi (p + 1) rank := by
-  obtain ⟨c, hc⟩ : ∃ c, centroidAt d.centroids (p + 1) = c := ⟨_, rfl⟩
-  obtain ⟨c', hc'⟩ : ∃ c, centroidAt d.centroids p = c := ⟨_, rfl⟩
-  obtain ⟨B, hB⟩ : ∃ B, before d.centroids (p + 1) = B := ⟨_, rfl⟩
-  rw [hc, hB] at hlt
-  rw [hB] at hb
-  have hw : 0 < c.weight := hc ▸ hr.weight_at hp
-  have hw' : 0 < c'.weight := hc' ▸ hr.weight_at (by omega)
-  have hm : lo ≤ c.mean ∧ c.mean ≤ hi := hc ▸ hr.mean_at hp
-  have hm' : lo ≤ c'.mean ∧ c'.mean ≤ hi := hc' ▸ hr.mean_at (by omega)
-  have hBp : B = before d.centroids p + c'.weight := by rw [← hB, before_succ (by omega), hc']
-  obtain ⟨o, ho⟩ : ∃ o, (rank - B) / c.weight - 1 / 2 = o := ⟨_, rfl⟩
-  have hneg : o < 0 := by rw [← ho]; exact (offset_neg_iff hw).2 hlt
-  have hnb : d.neighbor (p + 1) o = (c'.mean, c.weight / (c'.weight + c.weight)) := by
-    simp [neighbor, hneg, hc, hc']
-  have hf01 : 0 ≤ -o * 2 * (c.weight / (c'.weight + c.weight)) ∧
-      -o * 2 * (c.weight / (c'.weight + c.weight)) ≤ 1 := by
-    have e : -o * 2 * (c.weight / (c'.weight + c.weight)) =
-        (c.weight - 2 * (rank - B)) / (c'.weight + c.weight) := by rw [← ho]; grind
-    rw [e]
-    exact ⟨div_nonneg' (by grind) (by grind), div_le_one' (by grind) (by grind)⟩
-  rw [hB, interpolateQuantile_eq_of hr hc ho hnb (by simp [hneg]) hf01 (affine_mem hm hm' hf01)]
-  simp only [segment, lerp, knotX, knotY, hp, show p < d.centroids.length by omega, ↓reduceIte, hc, hc', hB]
-  rw [← ho, hBp]
-  grind
-
-/-- Right half of the last centroid: between its centre and `(count, max)`. -/
-theorem iq_right_last (hr : Ready d lo hi) {pos : Nat} (hpos : pos + 1 = d.centroids.length) {rank : Rat}
-    (hge : before d.centroids pos + (centroidAt d.centroids pos).weight / 2 ≤ rank)
-    (hlt : rank < before d.centroids (pos + 1)) :
-    d.interpolateQuantile pos rank (before d.centroids pos) = segment d lo hi (pos + 1) rank := by
-  have hp : pos < d.centroids.length := by omega
-  obtain ⟨c, hc⟩ : ∃ c, centroidAt d.centroids pos = c := ⟨_, rfl⟩
-  obtain ⟨B, hB⟩ : ∃ B, before d.centroids pos = B := ⟨_, rfl⟩
-  rw [hc, hB] at hge
-  have hBs : before d.centroids (pos + 1) = B + c.weight := by rw [before_succ hp, hc, hB]
-  rw [hBs] at hlt
-  have hw : 0 < c.weight := hc ▸ hr.weight_at hp
-  have hm : lo ≤ c.mean ∧ c.mean ≤ hi := hc ▸ hr.mean_at hp
-  obtain ⟨o, ho⟩ : ∃ o, (rank - B) / c.weight - 1 / 2 = o := ⟨_, rfl⟩
-  have hnn : ¬ o < 0 := fun h => by rw [← ho] at h; have := (offset_neg_iff hw).1 h; grind
-  have hnb : d.neighbor pos o = (hi, 1) := by simp [neighbor, hnn, hpos, hr.max_eq]
-  have hq : (rank - B) / c.weight < 1 := (Rat.div_lt_iff hw).2 (by grind)
-  have hf01 : 0 ≤ o * 2 * 1 ∧ o * 2 * 1 ≤ 1 := by
-    have := Rat.not_lt.1 hnn
-    rw [← ho] at this ⊢; constructor <;> grind
-  rw [hB, interpolateQuantile_eq_of hr hc ho hnb (by simp [hnn]) hf01
-    (affine_mem hm ⟨hr.lo_le_hi, Rat.le_refl⟩ hf01)]
-  simp only [segment, lerp, knotX, knotY, hp, show ¬ pos + 1 < d.centroids.length by omega, ↓reduceIte, hc, hB]
-  rw [← before_length, ← hpos, hBs, ← ho]
-  grind
-
-/-- Right half of centroid `pos`, not the last: between the centres of `pos` and `pos + 1`. -/
-theorem iq_right (hr : Ready d lo hi) {pos : Nat} (hpos : pos + 1 < d.centroids.length) {rank : Rat}
-    (hge : before d.centroids pos + (centroidAt d.centroids pos).weight / 2 ≤ rank)
-    (hlt : rank < before d.centroids (pos + 1)) :
-    d.interpolateQuantile pos rank (before d.centroids pos) = segment d lo hi (pos + 1) rank := by
-  have hp : pos < d.centroids.length := by omega
-  obtain ⟨c, hc⟩ : ∃ c, centroidAt d.centroids pos = c := ⟨_, rfl⟩
-  obtain ⟨c', hc'⟩ : ∃ c, centroidAt d.centroids (pos + 1) = c := ⟨_, rfl⟩
-  obtain ⟨B, hB⟩ : ∃ B, before d.centroids pos = B := ⟨_, rfl⟩
-  rw [hc, hB] at hge
-  have hBs : before d.centroids (pos + 1) = B + c.weight := by rw [before_succ hp, hc, hB]
-  rw [hBs] at hlt
-  have hw : 0 < c.weight := hc ▸ hr.weight_at hp
-  have hw' : 0 < c'.weight := hc' ▸ hr.weight_at hpos
-  have hm : lo ≤ c.mean ∧ c.mean ≤ hi := hc ▸ hr.mean_at hp
-  have hm' : lo ≤ c'.mean ∧ c'.mean ≤ hi := hc' ▸ hr.mean_at hpos
-  obtain ⟨o, ho⟩ : ∃ o, (rank - B) / c.weight - 1 / 2 = o := ⟨_, rfl⟩
-  have hnn : ¬ o < 0 := fun h => by rw [← ho] at h; have := (offset_neg_iff hw).1 h; grind
-  have hne : pos + 1 ≠ d.centroids.length := by omega
-  have hnb : d.neighbor pos o = (c'.mean, c.weight / (c.weight + c'.weight)) := by
-    simp [neighbor, hnn, hne, hc, hc']
-  have hf01 : 0 ≤ o * 2 * (c.weight / (c.weight + c'.weight)) ∧
-      o * 2 * (c.weight / (c.weight + c'.weight)) ≤ 1 := by
-    have e : o * 2 * (c.weight / (c.weight + c'.weight)) =
-        (2 * (rank - B) - c.weight) / (c.weight + c'.weight) := by rw [← ho]; grind
-    rw [e]
-    exact ⟨div_nonneg' (by grind) (by grind), div_le_one' (by grind) (by grind)⟩
-  rw [hB, interpolateQuantile_eq_of hr hc ho hnb (by simp [hnn]) hf01 (affine_mem hm hm' hf01)]
-  simp only [segment, lerp, knotX, knotY, hp, hpos, ↓reduceIte, hc, hc', hB, hBs]
-  rw [← ho]
-  grind
-
-/-- **`interpolate_quantile` interpolates linearly between two adjacent knots**: for the centroid
-`pos` whose rank interval contains `rank`, it evaluates the segment to the left of the centroid's
-centre if `rank` is below it, and the segment to the right otherwise. -/
-theorem interpolateQuantile_spec (hr : Ready d lo hi) {pos : Nat} {rank : Rat}
-    (hpos : pos < d.centroids.length) (h₀ : 0 < rank) (hb₁ : before d.centroids pos ≤ rank)
-    (hb₂ : rank < before d.centroids (pos + 1)) :
-    ∃ s ≤ d.centroids.length, knotX d s ≤ rank ∧ rank < knotX d (s + 1) ∧
-      d.interpolateQuantile pos rank (before d.centroids pos) = segment d lo hi s rank := by
-  have hw := hr.weight_at hpos
-  have hBs := before_succ hpos
-  by_cases hlt : rank < before d.centroids pos + (centroidAt d.centroids pos).weight / 2
-  · refine ⟨pos, Nat.le_of_lt hpos, ?_, ?_, ?_⟩
-    · cases pos with
-      | zero => simp [knotX]; grind
-      | succ p =>
-        have hp : p < d.centroids.length := by omega
-        have := hr.weight_at hp
-        have := before_succ hp
-        simp only [knotX, hp, ↓reduceIte]
-        grind
-    · simp only [knotX, hpos, ↓reduceIte]; exact hlt
-    · cases pos with
-      | zero => exact iq_left_first hr h₀ (by simp at hlt; grind)
-      | succ p => exact iq_left hr hpos hb₁ hlt
-  · have hge : before d.centroids pos + (centroidAt d.centroids pos).weight / 2 ≤ rank := Rat.not_lt.1 hlt
-    refine ⟨pos + 1, by omega, ?_, ?_, ?_⟩
-    · simp only [knotX, hpos, ↓reduceIte]; exact hge
-    · by_cases hlast : pos + 1 < d.centroids.length
-      · have := hr.weight_at hlast
-        have := before_succ hlast
-        simp only [knotX, hlast, ↓reduceIte]
-        grind
-      · simp only [knotX, hlast, ↓reduceIte]
-        rw [← before_length, show d.centroids.length = pos + 1 by omega]
-        exact hb₂
-    · by_cases hlast : pos + 1 < d.centroids.length
-      · exact iq_right hr hlast hge hb₂
-      · exact iq_right_last hr (by omega) hge hb₂
-
-end
+  · exact Rat.le_refl
 
 /-! ## `estimate_quantile` -/
 
-/-- **`estimate_quantile` is piecewise-linear interpolation through the knots.** -/
+/-- **`estimate_quantile` interpolates within the centroid whose rank interval contains the rank**
+`q · count`, between that centroid's boundary values. -/
 theorem estimateQuantile_spec {d : Digest Rat} {lo hi : Rat} (hr : Ready d lo hi) {q : Rat} (h₀ : 0 < q)
     (h₁ : q < 1) :
-    ∃ s ≤ d.centroids.length, knotX d s ≤ q * d.count ∧ q * d.count < knotX d (s + 1) ∧
-      d.estimateQuantile q = some (segment d lo hi s (q * d.count)) := by
+    ∃ i < d.centroids.length, before d.centroids i ≤ q * d.count ∧ q * d.count < before d.centroids (i + 1) ∧
+      d.estimateQuantile q =
+        some (d.interpolateQuantile i (q * d.count) (before d.centroids i) (d.boundary i) (d.boundary (i + 1))) := by
   have hN := hr.count_pos
   have hrank0 : 0 < q * d.count := Rat.mul_pos h₀ hN
   have hrank1 : q * d.count < wsum d.centroids := by
     rw [← hr.count_eq]
     have := Rat.mul_lt_mul_of_pos_right h₁ hN
     grind
-  obtain ⟨i, hi, hb₁, hb₂, hl, hrt⟩ := scan_spec hr.weight_pos (Rat.le_of_lt hrank0) hrank1
-  obtain ⟨s, hs, hx₀, hx₁, he⟩ := interpolateQuantile_spec hr hi hrank0 hb₁ hb₂
-  refine ⟨s, hs, hx₀, hx₁, ?_⟩
+  obtain ⟨i, hi, hb₁, hb₂, hs⟩ := scan_spec hr.weight_pos (Rat.le_of_lt hrank0) hrank1
+  refine ⟨i, hi, hb₁, hb₂, ?_⟩
+  rw [← hr.count_eq] at hs
   have hne : d.centroids.isEmpty = false := by simp [hr.ne_nil]
-  simp only [estimateQuantile, hne, Bool.false_eq_true, ↓reduceIte]
-  split
-  · have : ¬ 1 ≤ q := fun h => by grind
-    simp only [this, ↓reduceIte, hr.count_eq ▸ hrt, hr.count_eq]
-    rw [← hr.count_eq, he]
-  · have : ¬ q ≤ 0 := fun h => by grind
-    simp only [this, ↓reduceIte, hl, he]
+  have hq0 : ¬ q ≤ 0 := fun h => by grind
+  have hq1 : ¬ 1 ≤ q := fun h => by grind
+  simp only [estimateQuantile, hne, Bool.false_eq_true, ↓reduceIte, hq0, hq1, hs]
 
 theorem estimateQuantile_eq_none_iff {d : Digest Rat} {xs : List Rat} (hd : Inv d xs) (q : Rat) :
     d.estimateQuantile q = none ↔ xs = [] := by
@@ -379,11 +271,9 @@ theorem estimateQuantile_eq_none_iff {d : Digest Rat} {xs : List Rat} (hd : Inv 
       have hne' : d.centroids.isEmpty = false := by simp [hr.ne_nil]
       simp only [estimateQuantile, hne', Bool.false_eq_true, ↓reduceIte] at h
       split at h
+      · rw [hr.min_eq] at h; simp at h
       · split at h
         · rw [hr.max_eq] at h; simp at h
-        · simp at h
-      · split at h
-        · rw [hr.min_eq] at h; simp at h
         · simp at h
   · intro hx
     have : d.centroids = [] := hd.summarizes.eq_nil_iff.2 hx
@@ -396,8 +286,7 @@ theorem estimateQuantile_of_nonpos {d : Digest Rat} {xs : List Rat} (hd : Inv d 
   · rw [(estimateQuantile_eq_none_iff hd q).2 hne, (hd.extrema.eq_none hne).1]
   · obtain ⟨lo, hi, hr, -⟩ := hd.ready hne
     have hne' : d.centroids.isEmpty = false := by simp [hr.ne_nil]
-    have : ¬ (1 / 2 : Rat) < q := fun h => by grind
-    simp [estimateQuantile, hne', this, hq]
+    simp [estimateQuantile, hne', hq]
 
 /-- Quantiles at or above one return `max`. -/
 theorem estimateQuantile_of_one_le {d : Digest Rat} {xs : List Rat} (hd : Inv d xs) {q : Rat} (hq : 1 ≤ q) :
@@ -406,7 +295,7 @@ theorem estimateQuantile_of_one_le {d : Digest Rat} {xs : List Rat} (hd : Inv d 
   · rw [(estimateQuantile_eq_none_iff hd q).2 hne, (hd.extrema.eq_none hne).2]
   · obtain ⟨lo, hi, hr, -⟩ := hd.ready hne
     have hne' : d.centroids.isEmpty = false := by simp [hr.ne_nil]
-    have : (1 / 2 : Rat) < q := by grind
+    have : ¬ q ≤ 0 := fun h => by grind
     simp [estimateQuantile, hne', this, hq]
 
 /-- Every estimate lies between `min` and `max`. -/
@@ -418,11 +307,12 @@ theorem Ready.estimateQuantile_mem {d : Digest Rat} {lo hi : Rat} (hr : Ready d 
   by_cases h₁ : 1 ≤ q
   · rw [estimateQuantile_of_one_le hd h₁, hr.max_eq] at h
     cases h; exact ⟨hr.lo_le_hi, Rat.le_refl⟩
-  obtain ⟨s, hs, hx₀, hx₁, he⟩ := estimateQuantile_spec hr (Rat.not_le.1 h₀) (Rat.not_le.1 h₁)
+  obtain ⟨i, hi, -, -, he⟩ := estimateQuantile_spec hr (Rat.not_le.1 h₀) (Rat.not_le.1 h₁)
   rw [he] at h
   cases h
-  have := segment_mem hr hs hx₀ (Rat.le_of_lt hx₁)
-  exact ⟨Rat.le_trans (knotY_mem hr s).1 this.1, Rat.le_trans this.2 (knotY_mem hr (s + 1)).2⟩
+  have hm := interpolateQuantile_mem d i (rank := q * d.count) (weightBefore := before d.centroids i)
+    (boundary_mono hr (Nat.le_succ i) hi)
+  exact ⟨Rat.le_trans (boundary_range hr (Nat.le_of_lt hi)).1 hm.1, Rat.le_trans hm.2 (boundary_range hr hi).2⟩
 
 /-- **Every quantile estimate lies within the range of the samples.** -/
 theorem estimateQuantile_mem {d : Digest Rat} {xs : List Rat} (hd : Inv d xs) {q v : Rat}
@@ -447,35 +337,61 @@ theorem estimateQuantile_mono {d : Digest Rat} {xs : List Rat} (hd : Inv d xs) {
   · rw [estimateQuantile_of_one_le hd b, hr.max_eq] at h₂; cases h₂; exact m₁.2
   have a' : 0 < q₁ := Rat.not_le.1 a
   have b' : q₂ < 1 := Rat.not_le.1 b
-  obtain ⟨s₁, hs₁, hx₁, hy₁, he₁⟩ := estimateQuantile_spec hr a' (by grind)
-  obtain ⟨s₂, hs₂, hx₂, hy₂, he₂⟩ := estimateQuantile_spec hr (by grind) b'
+  obtain ⟨i, hi, hx₁, hy₁, he₁⟩ := estimateQuantile_spec hr a' (by grind)
+  obtain ⟨j, hj, hx₂, hy₂, he₂⟩ := estimateQuantile_spec hr (by grind) b'
   rw [he₁] at h₁
   rw [he₂] at h₂
   cases h₁; cases h₂
-  exact segment_mono hr hs₁ hs₂ ⟨hx₁, hy₁⟩ ⟨hx₂, hy₂⟩ (Rat.mul_le_mul_of_nonneg_right hq (Rat.le_of_lt hr.count_pos))
+  have hr12 : q₁ * d.count ≤ q₂ * d.count := Rat.mul_le_mul_of_nonneg_right hq (Rat.le_of_lt hr.count_pos)
+  rcases Nat.lt_trichotomy i j with hij | rfl | hij
+  · -- Different centroids: the estimates are separated by the boundary values in between.
+    have u := (interpolateQuantile_mem d i (rank := q₁ * d.count) (weightBefore := before d.centroids i)
+      (boundary_mono hr (Nat.le_succ i) hi)).2
+    have v := (interpolateQuantile_mem d j (rank := q₂ * d.count) (weightBefore := before d.centroids j)
+      (boundary_mono hr (Nat.le_succ j) hj)).1
+    exact Rat.le_trans u (Rat.le_trans (boundary_mono hr hij (Nat.le_of_lt hj)) v)
+  · exact interpolateQuantile_mono d i (hr.weight_at hi) hr12
+  · -- Impossible: centroid `j` ends before centroid `i` begins.
+    have := before_mono hr.weight_pos (show j + 1 ≤ i by omega)
+    grind
 
 /-! ## `quantiles` -/
 
-theorem scanLeft_eq_partitionPoint (rank : Rat) (dflt : Nat) :
-    ∀ (cs : List (Centroid Rat)) (k : Nat) (t : Rat), t ≤ rank → rank < t + wsum cs →
-      scanLeft rank dflt cs k t =
-        (k + partitionPoint (fun w => decide (w ≤ rank)) (cumulativeWeights cs t),
-          let p := partitionPoint (fun w => decide (w ≤ rank)) (cumulativeWeights cs t)
-          if p = 0 then t else (cumulativeWeights cs t).getD (p - 1) 0)
-  | [], _, t, h₁, h₂ => by simp at h₂; grind
-  | c :: cs, k, t, h₁, h₂ => by
-    simp only [scanLeft, cumulativeWeights, partitionPoint]
-    by_cases h : rank < t + c.weight
-    · have : ¬ (t + c.weight ≤ rank) := fun h' => by grind
-      simp [h, this]
-    · have h' : t + c.weight ≤ rank := Rat.not_lt.1 h
-      simp only [h, ↓reduceIte]
-      rw [scanLeft_eq_partitionPoint rank dflt cs (k + 1) (t + c.weight) h' (by simp at h₂; grind)]
-      simp only [h', decide_true, ↓reduceIte, Nat.add_one_ne_zero, Nat.add_sub_cancel]
-      generalize partitionPoint (fun w => decide (w ≤ rank)) (cumulativeWeights cs (t + c.weight)) = p
-      cases p with
-      | zero => simp
-      | succ m => simp; omega
+theorem rightStarts_length (t : Rat) : ∀ cs : List (Centroid Rat), (rightStarts cs t).length = cs.length
+  | [] => rfl
+  | c :: cs => by simp [rightStarts, rightStarts_length t cs]
+
+/-- The `k`-th start is `t` minus the weight from centroid `k` on. -/
+theorem rightStarts_getD (t : Rat) :
+    ∀ (cs : List (Centroid Rat)) (k : Nat), k < cs.length → (rightStarts cs t).getD k 0 = t - wsum (cs.drop k)
+  | [], _, h => by simp at h
+  | c :: cs, 0, _ => by
+    have hhead : (rightStarts cs t).headD t = t - wsum cs := by
+      cases cs with
+      | nil => simp [rightStarts]; grind
+      | cons c' cs' =>
+        have := rightStarts_getD t (c' :: cs') 0 (by simp)
+        simp only [List.getD_eq_getElem?_getD, List.drop_zero] at this
+        cases hl : rightStarts (c' :: cs') t with
+        | nil => simp [rightStarts] at hl
+        | cons s ss => rw [hl] at this; simpa using this
+    simp only [rightStarts, List.getD_cons_zero, hhead, List.drop_zero, wsum_cons]; grind
+  | c :: cs, k + 1, h => by
+    have := rightStarts_getD t cs k (by simp at h; omega)
+    simpa [rightStarts] using this
+
+/-- `partition_point` on a list whose first `n` elements satisfy the predicate and whose
+`n`-th does not. -/
+theorem partitionPoint_eq {p : Rat → Bool} :
+    ∀ (L : List Rat) (n : Nat), n ≤ L.length → (∀ k < n, p (L.getD k 0) = true) →
+      (n < L.length → p (L.getD n 0) = false) → partitionPoint p L = n
+  | [], n, h, _, _ => by simp at h; simp [partitionPoint, h]
+  | x :: xs, 0, _, _, hf => by simp at hf; simp [partitionPoint, hf]
+  | x :: xs, n + 1, h, ht, hf => by
+    have hx : p x = true := by simpa using ht 0 (by omega)
+    have := partitionPoint_eq xs n (by simp at h; omega) (fun k hk => by simpa using ht (k + 1) (by omega))
+      (fun hn => by simpa using hf (by simp; omega))
+    simp [partitionPoint, hx, this]
 
 /-- **`quantiles` returns `estimate_quantile` of each argument.** -/
 theorem quantiles_eq_map {d : Digest Rat} {xs : List Rat} (hd : Inv d xs) (qs : List Rat) :
@@ -496,34 +412,27 @@ theorem quantiles_eq_map {d : Digest Rat} {xs : List Rat} (hd : Inv d xs) (qs : 
   by_cases h₁ : 1 ≤ q
   · simp [h₀, h₁, estimateQuantile_of_one_le hd h₁]
   simp only [h₀, h₁, ↓reduceIte]
-  have hN := hr.count_pos
-  have hrank0 : 0 < q * d.count := Rat.mul_pos (Rat.not_le.1 h₀) hN
-  have hrank1 : q * d.count < wsum d.centroids := by
-    rw [← hr.count_eq]
-    have := Rat.mul_lt_mul_of_pos_right (Rat.not_le.1 h₁) hN
-    grind
-  obtain ⟨i, hi, hb₁, hb₂, hl, -⟩ := scan_spec hr.weight_pos (Rat.le_of_lt hrank0) hrank1
-  have hpp := scanLeft_eq_partitionPoint (q * d.count) (d.centroids.length - 1) d.centroids 0 0
-    (Rat.le_of_lt hrank0) (by grind)
-  rw [hl] at hpp
-  simp only [Nat.zero_add, Prod.mk.injEq] at hpp
-  obtain ⟨hpi, hpb⟩ := hpp
-  have hmin : Nat.min (partitionPoint (fun w => decide (w ≤ q * d.count)) (cumulativeWeights d.centroids 0))
-      (d.centroids.length - 1) = i := by rw [← hpi]; exact Nat.min_eq_left (by omega)
-  rw [hmin]
-  have hwb : (if i = 0 then (0 : Rat) else (cumulativeWeights d.centroids 0).getD (i - 1) 0) =
-      before d.centroids i := by rw [hpb, hpi]
-  rw [hwb]
-  obtain ⟨s, hs, hx₀, hx₁, he⟩ := estimateQuantile_spec hr (Rat.not_le.1 h₀) (Rat.not_le.1 h₁)
+  obtain ⟨i, hi, hb₁, hb₂, he⟩ := estimateQuantile_spec hr (Rat.not_le.1 h₀) (Rat.not_le.1 h₁)
   rw [he]
-  obtain ⟨s', hs', hx₀', hx₁', he'⟩ := interpolateQuantile_spec hr hi hrank0 hb₁ hb₂
-  rw [he']
-  -- Both are the segment containing the rank.
-  have : s = s' := by
-    rcases Nat.lt_trichotomy s s' with h | h | h
-    · have := knotX_mono hr (show s + 1 ≤ s' by omega) (by omega); grind
-    · exact h
-    · have := knotX_mono hr (show s' + 1 ≤ s by omega) (by omega); grind
-  rw [this]
+  -- The starts are the weights before each centroid.
+  have hstart : ∀ k < d.centroids.length, (rightStarts d.centroids d.count).getD k 0 = before d.centroids k := by
+    intro k hk
+    rw [rightStarts_getD _ _ k hk, hr.count_eq]
+    have := congrArg wsum (List.take_append_drop k d.centroids)
+    rw [wsum_append] at this
+    simp only [before]
+    grind
+  have hpp : partitionPoint (fun s => decide (s ≤ q * d.count)) (rightStarts d.centroids d.count) = i + 1 := by
+    apply partitionPoint_eq
+    · rw [rightStarts_length]; omega
+    · intro k hk
+      rw [hstart k (by omega)]
+      have := before_mono hr.weight_pos (show k ≤ i by omega)
+      simp; grind
+    · intro hk
+      rw [rightStarts_length] at hk
+      rw [hstart (i + 1) hk]
+      simp; grind
+  rw [hpp, Nat.add_sub_cancel, hstart i hi]
 
 end TDigest

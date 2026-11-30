@@ -13,7 +13,8 @@ proved, what is not, and how the Rust code is tied to this model are described i
 * `Size`     – bounded memory, for *every* number type
 * `Compress` – one compression pass conserves weight and mean and keeps means sorted
 * `Ingest`   – every constructor and ingestion operation preserves the digest invariant
-* `Knots`    – index arithmetic: both loops of `estimate_quantile` find the same centroid
+* `Knots`    – index arithmetic: the loop of `estimate_quantile` finds the centroid whose rank
+               interval contains the rank
 * `Quantile` – `estimate_quantile` is monotone, in range, and agrees with `quantiles`
 * `Rank`     – `estimate_rank` is monotone and in `[0, 1]`
 * `Mean`     – `mean` and `trimmed_mean`

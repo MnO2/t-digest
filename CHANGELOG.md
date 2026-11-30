@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `estimate_quantile` and `quantiles` reconstruct how each centroid's samples are spread over its rank interval:
+  a monotone curve whose average is the centroid's mean, between boundary values from a monotone cubic through
+  the means. Interpolating linearly between means was biased where the quantile function is curved; on one sorted
+  batch of 1M lognormal values, p99.9 is now off by 0.77% instead of 5.4% (exponential: 0.18% instead of 1.9%).
+  Digests of single samples still interpolate linearly between them. With one value at a time (`push`) or after
+  merging, whose centroids overlap, the largest rank error in the body grows for some inputs (uniform stream:
+  1.0e-3 to 2.9e-3), and p99.95 is no more accurate than before. Single queries are slower: p99 14 ns instead of
+  4 ns, p50 26 ns instead of 20 ns (see `docs/benchmarks.md`).
+- `estimate_quantile` scans the centroids from the largest one down for every `q`; low quantiles visit nearly all
+  centroids.
+
+### Fixed
+
+- Quantile estimates are non-decreasing in `q` exactly, also in floating point: one formula per centroid, clamped
+  to its boundary values, and one scan direction for every `q`. Before, estimates could decrease by a few ulps at
+  centroid boundaries, and by the size of a `count`/weight mismatch (tolerated by deserialization) across `q = 0.5`.
+- `quantiles` returns exactly the bits `estimate_quantile` returns, also with fractional centroid weights.
+
 ### Added
 
 - A Lean 4 model of the algorithm in `lean/`, generic in its number type, with proofs — for arbitrary
@@ -22,19 +42,15 @@ All notable changes to this project will be documented in this file.
   bit, in less time. The sum of the new values is accumulated in the compression pass instead of in a separate
   pass, the two-way merge no longer goes through `Peekable` iterators, and long runs of values are compressed two
   buckets at a time. Bucket boundaries depend only on weights, so two buckets' chains of dependent mean updates run
-  side by side. On an Apple M4 Pro, a sorted batch of one million values goes in at 1008 instead of 619 million
-  values per second, as fast as 0.2.3. Criterion's `merge_sorted` benchmarks are 1.6 times faster from 10 000
-  values on, and `merge_digests` of 100 digests is 1.3 times faster.
-- `estimate_quantile` always inlines its interpolation step: 16.1–16.9 instead of 17.2–18.6 ns per quantile in
-  the comparison with other crates. A single quantile is still about 2.5 ns slower than in 0.2.3: 1.0's monotone
-  interpolation is a longer chain of dependent operations.
+  side by side. On an Apple M4 Pro, a sorted batch of one million values goes in at 1045 instead of 590 million
+  values per second, as fast as 0.2.3. Criterion's `merge_sorted` benchmarks are 1.7 to 1.8 times faster from
+  10 000 values on, and `merge_digests` of 100 digests is 1.3 times faster.
 
 ### Documentation
 
-- State the guarantees of `estimate_quantile`, `quantiles`, `estimate_rank` and `trimmed_mean`, including where
-  floating-point rounding and fractional centroid weights cause differences of a few ulps.
-- Record the measured trade-off between the monotone interpolation introduced in 1.0 and tail accuracy on
-  skewed data, and the status of the improvement plans.
+- State the guarantees of `estimate_quantile`, `quantiles`, `estimate_rank` and `trimmed_mean`.
+- Record throughput and accuracy against 1.0.1, 0.2.3 and other quantile sketches, and the status of the
+  improvement plans.
 - Link internal comments to the Lean theorems they correspond to.
 
 ## [1.0.1] - 2026-09-07

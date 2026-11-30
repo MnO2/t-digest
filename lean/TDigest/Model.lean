@@ -19,7 +19,10 @@ Deliberate differences from the Rust code, none of which changes a result:
 * The bucket counter `k_limit` is a natural number instead of an `f64` that counts `1.0, 2.0, …`;
   both are exact below `2^53`.
 * `slice::partition_point` is a linear scan instead of a binary search; both return the same
-  index on a partitioned slice, which the running totals of non-negative weights are.
+  index on a partitioned slice, which the starts of the rank intervals are for non-negative
+  weights.
+* `quantiles` computes every boundary value once before answering the queries; the model calls
+  `boundary` for every query. Both are the same function of the digest.
 * Rust panics (zero `max_size`, `unwrap` on `None`, out-of-range index, `clamp` with
   `min > max`) only on states that violate the invariants; the model returns a default value
   there instead. The theorems show these situations cannot arise from valid states.
@@ -35,7 +38,8 @@ Deliberate differences from the Rust code, none of which changes a result:
 namespace TDigest
 
 variable {α : Type} [Add α] [Sub α] [Mul α] [Div α] [Neg α] [LT α] [LE α] [DecidableLT α]
-  [DecidableLE α] [BEq α] [OfNat α 0] [OfNat α 1] [OfNat α 2] [NatCast α] [F64Ops α]
+  [DecidableLE α] [BEq α] [OfNat α 0] [OfNat α 1] [OfNat α 2] [OfNat α 3] [OfNat α 6] [NatCast α]
+  [F64Ops α]
 
 /-- `struct Centroid { mean, weight }`. -/
 structure Centroid (α : Type) where
@@ -68,6 +72,42 @@ def fmax (a b : α) : α := if a < b then b else a
 
 /-- `f64::clamp(self, lo, hi)`. Rust panics unless `lo <= hi`. -/
 def clamp (x lo hi : α) : α := if x < lo then lo else if hi < x then hi else x
+
+/-- `clamp_to(value, lower, upper)`: `value` clamped to `[lower, upper]`, and `lower` if `value` is
+NaN (every comparison with NaN is false, in Lean as in Rust). Never panics. -/
+def clampTo (x lo hi : α) : α := if lo ≤ x then (if x ≤ hi then x else hi) else lo
+
+/-- `profile(single, first, last, t, x)`: how a centroid's samples are spread over its rank
+interval, as the fraction of the way from its lower to its upper boundary value at relative
+position `x`; `t` is the position of the centroid's mean in the same terms. A single sample sits
+at the centre; otherwise a parabola (mean in the middle third), or flat and then quadratic, or, in
+the first and last centroid, a parabola that leaves the minimum or maximum as a single sample at
+the end of the rank range. -/
+def profile (single first last : Bool) (t x : α) : α :=
+  if single then
+    if x < 1 / 2 then (2 * x) * t else t + (1 - t) * (2 * x - 1)
+  else if 3 * t < 1 then
+    if last then (3 * t) * (x * x)
+    else
+      let start := 1 - 3 * t
+      if x ≤ start then 0
+      else
+        let u := clampTo ((x - start) / (3 * t)) 0 1
+        u * u
+  else if 2 < 3 * t then
+    if first then
+      let s := 1 - x
+      1 - (3 - 3 * t) * (s * s)
+    else
+      let stop := 3 - 3 * t
+      if stop ≤ x then 1
+      else
+        let u := clampTo ((stop - x) / stop) 0 1
+        1 - u * u
+  else
+    let a := 6 * t - 3
+    if a ≤ 0 then x * clampTo (1 + a * (1 - x)) 0 1
+    else 1 - (1 - x) * clampTo (1 - a * x) 0 1
 
 /-- `values.iter().sum::<f64>()`, which folds from `-0.0`; `compress_sorted` accumulates it in this
 order inside its pass. -/
@@ -265,61 +305,93 @@ def new (centroids : List (Centroid α)) (sum count : α) (max min : Option α) 
 /-- The centroid at index `i` (`self.centroids[i]`). -/
 def centroidAt (cs : List (Centroid α)) (i : Nat) : Centroid α := cs.getD i ⟨0, 0⟩
 
-/-- The loop of `estimate_quantile` for `q <= 0.5`: the first index `k` with
-`rank < t + weight`, and the weight `t` before it. Without a match, `default` and the total. -/
-def scanLeft (rank : α) (default : Nat) : List (Centroid α) → Nat → α → Nat × α
-  | [], _, t => (default, t)
-  | c :: cs, k, t => if rank < t + c.weight then (k, t) else scanLeft rank default cs (k + 1) (t + c.weight)
-
-/-- The loop of `estimate_quantile` for `q > 0.5`, over the centroids in reverse order: subtract
-weights from the count until `rank >= t`. Without a match, index `0`. -/
+/-- The loop of `estimate_quantile`, over the centroids in reverse order: subtract weights from
+the count until `rank >= t`. Returns the index found and the start `t` of its rank interval;
+without a match, index `0` and the start of the first interval. -/
 def scanRight (rank : α) : List (Centroid α) → Nat → α → Nat × α
   | [], _, t => (0, t)
   | c :: cs, k, t =>
     let t := t - c.weight
     if t ≤ rank then (k, t) else scanRight rank cs (k - 1) t
 
-/-- The neighbour `interpolate_quantile` interpolates towards, and the weight fraction. -/
-def neighbor (d : Digest α) (pos : Nat) (offset : α) : α × α :=
-  let c := centroidAt d.centroids pos
-  if offset < 0 then
-    if pos = 0 then (d.min.getD 0, 1)
-    else
-      let p := centroidAt d.centroids (pos - 1)
-      (p.mean, c.weight / (p.weight + c.weight))
-  else if pos + 1 = d.centroids.length then (d.max.getD 0, 1)
-  else
-    let n := centroidAt d.centroids (pos + 1)
-    (n.mean, c.weight / (c.weight + n.weight))
+/-- `TDigest::knot(j)`: the value and the weight of knot `j` of the monotone cubic that provides
+the boundary values: `min` for `j = 0`, the mean and weight of centroid `j - 1`, and `max` for
+`j = len + 1`; the two ends have weight zero. -/
+def knot (d : Digest α) (j : Nat) : α × α :=
+  if j = 0 then (d.min.getD 0, 0)
+  else if j ≤ d.centroids.length then
+    let c := centroidAt d.centroids (j - 1)
+    (c.mean, c.weight)
+  else (d.max.getD 0, 0)
 
-/-- `TDigest::interpolate_quantile(pos, rank, weight_before)`: interpolate between the centre of
-centroid `pos` and the neighbouring centre (or `min`/`max`) in rank space. -/
-def interpolateQuantile (d : Digest α) (pos : Nat) (rank weightBefore : α) : α :=
-  let c := centroidAt d.centroids pos
-  let offset := (rank - weightBefore) / c.weight - 1 / 2
-  let nb := d.neighbor pos offset
-  let offsetMagnitude := if offset < 0 then -offset else offset
-  clamp (interpolate c.mean nb.1 (clamp (offsetMagnitude * 2 * nb.2) 0 1)) (d.min.getD 0) (d.max.getD 0)
+/-- `TDigest::secant(j)`: the slope between knots `j` and `j + 1`, and the distance between them,
+half of each knot's weight. -/
+def secant (d : Digest α) (j : Nat) : α × α :=
+  let l := d.knot j
+  let r := d.knot (j + 1)
+  let spacing := (l.2 + r.2) / 2
+  ((r.1 - l.1) / spacing, spacing)
+
+/-- `TDigest::knot_slope(j)`: the slope of the monotone cubic at knot `j`, the weighted harmonic
+mean of the slopes on either side (Fritsch and Butland), or zero. -/
+def knotSlope (d : Digest α) (j : Nat) : α :=
+  let l := d.secant (j - 1)
+  let r := d.secant j
+  if 0 < l.1 ∧ 0 < r.1 then
+    let lw := 2 * r.2 + l.2
+    let rw := r.2 + 2 * l.2
+    (lw + rw) / (lw / l.1 + rw / r.1)
+  else 0
+
+/-- `TDigest::boundary(i)`: the value at the lower boundary of centroid `i`'s rank interval:
+`min` for `i = 0`, `max` for `i = len`, and in between the cubic Hermite polynomial between the
+centres of centroids `i - 1` and `i` (or the straight line, if either is a single sample),
+clamped to their means. -/
+def boundary (d : Digest α) (i : Nat) : α :=
+  if i = 0 then d.min.getD 0
+  else if i = d.centroids.length then d.max.getD 0
+  else
+    let l := centroidAt d.centroids (i - 1)
+    let r := centroidAt d.centroids i
+    let total := l.weight + r.weight
+    let t := l.weight / total
+    let value :=
+      if l.weight ≤ 1 ∨ r.weight ≤ 1 then interpolate l.mean r.mean t
+      else
+        let s := 1 - t
+        l.mean + (r.mean - l.mean) * (t * t * (3 - 2 * t))
+          + total / 2 * (t * s * s * d.knotSlope i - t * t * s * d.knotSlope (i + 1))
+    clampTo value l.mean r.mean
+
+/-- `TDigest::interpolate_quantile(pos, rank, weight_before, lower, upper)`: the estimate at `rank`
+in the rank interval of centroid `pos`, which starts at `weightBefore` and has the boundary
+values `lower` and `upper`. -/
+def interpolateQuantile (d : Digest α) (pos : Nat) (rank weightBefore lower upper : α) : α :=
+  if lower < upper then
+    let c := centroidAt d.centroids pos
+    let position := clampTo ((rank - weightBefore) / c.weight) 0 1
+    let meanAt := clampTo (fractionBetween c.mean lower upper) 0 1
+    let fraction :=
+      clampTo (profile (decide (c.weight ≤ 1)) (pos == 0) (pos + 1 == d.centroids.length) meanAt position) 0 1
+    clampTo (interpolate lower upper fraction) lower upper
+  else lower
 
 /-- `TDigest::estimate_quantile(q)`. -/
 def estimateQuantile (d : Digest α) (q : α) : Option α :=
   if d.centroids.isEmpty then none
+  else if q ≤ 0 then d.min
+  else if 1 ≤ q then d.max
   else
     let rank := q * d.count
-    if 1 / 2 < q then
-      if 1 ≤ q then d.max
-      else
-        let r := scanRight rank d.centroids.reverse (d.centroids.length - 1) d.count
-        some (d.interpolateQuantile r.1 rank r.2)
-    else if q ≤ 0 then d.min
-    else
-      let r := scanLeft rank (d.centroids.length - 1) d.centroids 0 0
-      some (d.interpolateQuantile r.1 rank r.2)
+    let r := scanRight rank d.centroids.reverse (d.centroids.length - 1) d.count
+    some (d.interpolateQuantile r.1 rank r.2 (d.boundary r.1) (d.boundary (r.1 + 1)))
 
-/-- The running totals of the centroid weights (`cumulative_weights` in `quantiles`). -/
-def cumulativeWeights : List (Centroid α) → α → List α
+/-- The starts of the rank intervals, subtracting weights from `count` (`starts` in `quantiles`). -/
+def rightStarts : List (Centroid α) → α → List α
   | [], _ => []
-  | c :: cs, total => (total + c.weight) :: cumulativeWeights cs (total + c.weight)
+  | c :: cs, count =>
+    let rest := rightStarts cs count
+    (rest.headD count - c.weight) :: rest
 
 /-- `slice::partition_point(pred)` as a linear scan: the length of the longest prefix whose
 elements satisfy `pred`. -/
@@ -327,20 +399,21 @@ def partitionPoint (pred : α → Bool) : List α → Nat
   | [] => 0
   | x :: xs => if pred x then partitionPoint pred xs + 1 else 0
 
-/-- `TDigest::quantiles(qs)`: one pass to build the running totals, then a search per query. -/
+/-- `TDigest::quantiles(qs)`: one pass to build the starts, then a search per query. (Rust also
+computes every boundary value once; they are the values `boundary` returns.) -/
 def quantiles (d : Digest α) (qs : List α) : List (Option α) :=
   if d.centroids.isEmpty then qs.map fun _ => none
   else if qs.length ≤ 1 then qs.map d.estimateQuantile
   else
-    let cw := cumulativeWeights d.centroids 0
+    let starts := rightStarts d.centroids d.count
     qs.map fun q =>
       if q ≤ 0 then d.min
       else if 1 ≤ q then d.max
       else
         let rank := q * d.count
-        let pos := Nat.min (partitionPoint (fun w => decide (w ≤ rank)) cw) (d.centroids.length - 1)
-        let weightBefore := if pos = 0 then 0 else cw.getD (pos - 1) 0
-        some (d.interpolateQuantile pos rank weightBefore)
+        let pos := partitionPoint (fun s => decide (s ≤ rank)) starts - 1
+        some (d.interpolateQuantile pos rank (starts.getD pos 0) (d.boundary pos) (d.boundary (pos + 1)))
+
 
 /-- The loop of `estimate_rank` over `centroids.windows(2)`, then the segment after the last
 centroid. Returns the rank before normalization. -/

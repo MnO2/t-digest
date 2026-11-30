@@ -29,37 +29,43 @@ settled by that work:
   can also repair a mean that rounding moved below its predecessor, which is
   one more reason it was kept.
 - **`quantiles` versus `estimate_quantile`** (performance item 6): the bulk
-  query finds the same centroid as the scalar one (Lean: `quantiles_eq_map`);
-  with fractional weights the two can differ in the last bit above the median.
+  query returns what the scalar one returns (Lean: `quantiles_eq_map`), and
+  since the interpolation of the Unreleased section both compute the same
+  bits, also with fractional weights.
 
 ## Future work
 
 In order of expected value; none has a plan yet.
 
-- **Monotone and tail-accurate interpolation.** The 1.0 interpolation is
-  proved monotone but is less accurate in the far tail of skewed data than
-  0.2.3's (lognormal p99.9: 5.4% against 0.79%; see
-  [benchmarks.md](../benchmarks.md#4-what-the-numbers-say)). Dunning's
-  reference implementation treats singleton centroids at the tails specially;
-  the DataSketches t-digest reaches 0.13%. Any candidate can be checked for
-  monotonicity in the Lean model before it is measured.
-- **Exact floating-point monotonicity.** The estimate can decrease by a few
-  ulps at centroid boundaries, and by the size of a tolerated `count`/weight
-  mismatch across `q = 0.5` ([verification.md](../verification.md#6-exact-arithmetic-and-floating-point)).
-  Interpolating each segment with one formula clamped to its end values, from
-  one scan direction, removes both.
-- **Scalar-query latency.** Performance item 7 made `merge_sorted` as fast as
-  in 0.2.3 again (1008 against 1019 M values/s in the same run), but a single
-  `estimate_quantile` is still about 2.5 ns slower (16.1 against 13.6 ns):
-  after the scan, 1.0's monotone interpolation is a longer chain of dependent
-  operations. For digests with integer weights, the scan
-  itself could add four weights per dependent addition, exactly. In a prototype
-  that cut 2–3 ns of latency, but it brought nothing on sorted-quantile
-  throughput
+- **Interpolation for overlapping centroids.** The interpolation of the
+  Unreleased section reproduces each centroid's mean, which made tail
+  estimates several times more accurate and is monotone in floating point by
+  construction (see [benchmarks.md](../benchmarks.md#4-what-the-numbers-say)
+  and [verification.md](../verification.md#6-exact-arithmetic-and-floating-point)).
+  Where centroids overlap, after streaming or merging, a mean is not the
+  average over its rank interval, and the rank error in the body can grow
+  (uniform stream: 1.0e-3 → 2.9e-3). A rule that trusts small centroids
+  squeezed between large ones less would help, if it can stay monotone.
+- **The boundary between the last two centroids.** It is estimated from the
+  means by a monotone cubic and is too high in strongly convex tails, which
+  makes p99.95 (at compression 100) no better or worse than before; the
+  DataSketches t-digest still reaches 0.13% at p99.9 on the lognormal data
+  with smaller tail centroids.
+- **Query throughput.** `estimate_quantile` walks from the largest centroid
+  down for every `q` and computes two boundary values per query: p99 takes 14
+  instead of 4 ns, and queries spread over the whole range cost about twice as
+  much as in 1.0.1 (34 against 18 ns in the comparison). `merge_sorted` is as
+  fast as in 0.2.3 again (performance item 7). For digests with integer
+  weights the scan itself could add four weights per dependent addition,
+  exactly; on the 1.0.1 interpolation a prototype cut 2–3 ns of latency but
+  nothing on sorted-quantile throughput
   ([benchmarks.md](../benchmarks.md#5-where-101-lost-time-against-023)).
-- **Streaming accuracy.** `push` is 4–15 times less accurate than one batch,
-  most likely because every flush recompresses the existing centroids; a
-  larger or adaptive buffer would trade memory for accuracy.
+  Profile before changing anything; results must stay bit for bit the same as
+  the Lean model's.
+- **Streaming accuracy.** `push` is 5–110 times less accurate (maximum rank
+  error) than one batch, most likely because every flush recompresses the
+  existing centroids; a larger or adaptive buffer would trade memory for
+  accuracy.
 - **Selectable scale functions (k0/k1/k2/k3):** `k_to_q` hardcodes one scale
   function; the t-digest paper's alternatives trade tail accuracy vs. centroid
   budget. API design question (const generic? enum field?) — needs a plan.

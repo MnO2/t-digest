@@ -5,8 +5,9 @@ import TDigest.Ingest
 
 `before cs i` is the weight of the first `i` centroids. With positive weights it is strictly
 increasing, so every rank `r ∈ [0, total)` falls into exactly one centroid: the `i` with
-`before i ≤ r < before (i + 1)`. Both loops of `estimate_quantile` (left to right for `q <= 0.5`,
-right to left for `q > 0.5`) find this `i`, and so does the binary search of `quantiles`.
+`before i ≤ r < before (i + 1)`. The loop of `estimate_quantile`, which subtracts weights from
+`count` from the last centroid down, finds this `i` and `before i` (`scan_spec`), and so does the
+binary search of `quantiles` (`Quantile.lean`).
 -/
 
 namespace TDigest
@@ -98,25 +99,7 @@ theorem pos_unique {cs : List (Centroid Rat)} (hw : WeightsPos cs) {r : Rat} {i 
   · exact h
   · have := before_mono hw (show j + 1 ≤ i by omega); grind
 
-/-! ## The two loops of `estimate_quantile` -/
-
-theorem scanLeft_spec (rank : Rat) (dflt : Nat) :
-    ∀ (cs : List (Centroid Rat)) (k : Nat) (t : Rat), WeightsPos cs → t ≤ rank → rank < t + wsum cs →
-      ∃ i < cs.length, scanLeft rank dflt cs k t = (k + i, t + before cs i) ∧
-        before cs i ≤ rank - t ∧ rank - t < before cs (i + 1)
-  | [], _, t, _, h₁, h₂ => by simp at h₂; grind
-  | c :: cs, k, t, hw, h₁, h₂ => by
-    simp only [scanLeft]
-    split
-    · exact ⟨0, by simp, by simp; grind, by simp; grind, by simp [before]; grind⟩
-    · rename_i hge
-      have hc := hw c (by simp)
-      obtain ⟨i, hi, he, hb₁, hb₂⟩ := scanLeft_spec rank dflt cs (k + 1) (t + c.weight)
-        (fun x hx => hw x (by simp [hx])) (by grind) (by simp at h₂; grind)
-      refine ⟨i + 1, by simp; omega, ?_, ?_, ?_⟩
-      · rw [he, before_cons_succ]; simp; constructor <;> grind
-      · rw [before_cons_succ]; grind
-      · rw [before_cons_succ]; grind
+/-! ## The loop of `estimate_quantile` -/
 
 theorem scanRight_spec (rank : Rat) :
     ∀ (rs : List (Centroid Rat)) (k : Nat) (t : Rat), WeightsPos rs → t - wsum rs ≤ rank → rank < t →
@@ -150,14 +133,12 @@ theorem wsum_take_reverse (cs : List (Centroid Rat)) (j : Nat) :
   simp only [before]
   grind
 
-/-- **Both loops find the same centroid**: the one whose rank interval contains `rank`, and the
-weight before it. -/
+/-- **The loop of `estimate_quantile` finds the centroid whose rank interval contains `rank`**, and
+the weight before it. -/
 theorem scan_spec {cs : List (Centroid Rat)} (hw : WeightsPos cs) {rank : Rat} (h₀ : 0 ≤ rank)
     (h₁ : rank < wsum cs) :
     ∃ i < cs.length, before cs i ≤ rank ∧ rank < before cs (i + 1) ∧
-      scanLeft rank (cs.length - 1) cs 0 0 = (i, before cs i) ∧
       scanRight rank cs.reverse (cs.length - 1) (wsum cs) = (i, before cs i) := by
-  obtain ⟨i, hi, hl, hb₁, hb₂⟩ := scanLeft_spec rank (cs.length - 1) cs 0 0 hw (by grind) (by grind)
   have hne : cs ≠ [] := by rintro rfl; simp at h₁; grind
   have hlen : 0 < cs.length := List.length_pos_iff.2 hne
   obtain ⟨j, hj, hr, hc₁, hc₂⟩ := scanRight_spec rank cs.reverse (cs.length - 1) (wsum cs)
@@ -170,10 +151,8 @@ theorem scan_spec {cs : List (Centroid Rat)} (hw : WeightsPos cs) {rank : Rat} (
   rw [hsub] at hr hc₁
   have hsub' : cs.length - j = cs.length - 1 - j + 1 := by omega
   rw [hsub'] at hc₂
-  have hij : i = cs.length - 1 - j :=
-    pos_unique hw (r := rank) ⟨by grind, by grind⟩ ⟨by grind, by grind⟩
-  refine ⟨i, hi, by grind, by grind, by rw [hl]; simp only [Nat.zero_add, Prod.mk.injEq, true_and]; grind, ?_⟩
-  rw [hr, hij]
+  refine ⟨cs.length - 1 - j, by omega, by grind, by grind, ?_⟩
+  rw [hr]
   simp; grind
 
 end TDigest
