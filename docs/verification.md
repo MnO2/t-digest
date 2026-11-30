@@ -392,7 +392,11 @@ traces, runs them through the real `TDigest`, and compares the executable's
 output with its own, line by line. The trace format is documented in
 [`lean/README.md`](../lean/README.md#trace-format-of-tdigest-model); every
 `f64` is written as its bit pattern, so the comparison is exact, down to
-signed zeros.
+signed zeros. The one exception is NaN, whose sign and payload IEEE 754 leaves
+to the platform: x86-64 produces NaNs with the sign bit set, AArch64 without,
+and Lean's `Float.toBits` writes every NaN as `0x7ff8000000000000`. Both sides
+therefore write NaN in that one form, and only "NaN or not" is compared. NaN
+occurs as the `sum` of a digest whose values overflowed in both directions.
 
 Each scenario keeps four digests with compression sizes drawn from 1 to 500
 and applies a random mix of `merge_sorted`, `merge_unsorted`, runs of `push`,

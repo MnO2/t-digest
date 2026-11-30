@@ -8,8 +8,8 @@ tdigest-model <tracefile>
 ```
 
 The trace is a text file with one operation per line. Every `f64` is written as the 16 lowercase
-hexadecimal digits of its bit pattern (`f64::to_bits`), `-` stands for `None`, and digests live in
-numbered slots:
+hexadecimal digits of its bit pattern (`f64::to_bits`), every NaN as `7ff8000000000000` (which is
+what `Float.toBits` gives for any NaN), `-` stands for `None`, and digests live in numbered slots:
 
 ```
 new   S N                         slot S := TDigest::new_with_size(N)

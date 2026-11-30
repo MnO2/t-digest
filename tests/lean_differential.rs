@@ -145,8 +145,15 @@ fn sample(rng: &mut Rng, dist: Dist) -> f64 {
     }
 }
 
+/// The bit pattern of `x`, with every NaN written as `0x7ff8000000000000`.
+///
+/// IEEE 754 leaves the sign and payload of a NaN result to the platform: the default NaN of
+/// x86-64 has the sign bit set, that of AArch64 does not. Lean's `Float.toBits` writes every NaN
+/// as `0x7ff8000000000000`, so between the two implementations only "NaN or not" is comparable.
+/// (A sum of finite values can be NaN: `inf + -inf` after overflow in both directions.)
 fn hex(x: f64) -> String {
-    format!("{:016x}", x.to_bits())
+    let bits = if x.is_nan() { 0x7ff8_0000_0000_0000 } else { x.to_bits() };
+    format!("{bits:016x}")
 }
 
 fn hex_opt(x: Option<f64>) -> String {
