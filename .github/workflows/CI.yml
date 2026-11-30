@@ -160,7 +160,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Differential test of the Rust digest against the Lean model
         run: |
-          cargo test --release --test lean_differential -- --nocapture
-          cargo test --test lean_differential -- --nocapture
+          set -o pipefail
+          for profile in --release ""; do
+            if ! cargo test $profile --test lean_differential -- --nocapture 2>&1 | tee "$RUNNER_TEMP/differential.log"; then
+              # Repeat the diverging operation and both outputs as annotations,
+              # which are visible on the run summary without opening the log.
+              grep -E "diverge|^ +(op|rust|lean|trace):|panicked|not found|model failed" "$RUNNER_TEMP/differential.log" \
+                | head -n 10 | cut -c1-2000 | while IFS= read -r line; do
+                echo "::error title=differential test::$line"
+              done
+              exit 1
+            fi
+          done
         env:
           TDIGEST_REQUIRE_LEAN_MODEL: "1"
